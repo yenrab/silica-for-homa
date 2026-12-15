@@ -7,14 +7,17 @@
 //
 //   1. applies the image's own ELF relocations (R_X86_64_RELATIVE), because the PE relocation table
 //      objcopy writes is a placeholder (the gnu-efi method);
-//   2. sets up thread-local storage for the bootstrap core: a copy of .tdata, a zeroed .tbss, and the
+//   2. calibrates the TSC against BootServices->Stall, reads the memory map and leaves the firmware
+//      (ExitBootServices), turns interrupts off, installs the pack's GDT and SYSCALL entry
+//      (rt_uefi_cpu.S) and hands conventional memory to the page allocator (rt_uefi_libc.S);
+//   3. sets up thread-local storage for the bootstrap core: a copy of .tdata, a zeroed .tbss, and the
 //      FS base (IA32_FS_BASE) pointing at the thread pointer, whose first word points at itself;
-//   3. runs .init_array (the runtime installs its fault handlers there);
-//   4. calls the program's main(0, argv, envp) with the System V convention, as the hosted crt does;
-//   5. ends with main's result through silica_plat_exit (rt_uefi_platform.S).
+//   4. runs .init_array (the runtime installs its fault handlers there);
+//   5. calls the program's main(0, argv, envp) with the System V convention, as the hosted crt does;
+//   6. ends with main's result through silica_plat_exit (rt_uefi_platform.S).
 //
-// Slot 1 of the target sheet. Later slots replace step 5's ending and add ExitBootServices, the pack's
-// own page tables, the IDT and the other cores.
+// Slots 1 and 2 of the target sheet. Later slots add the pack's own page tables, the IDT and the other
+// cores.
 
     .intel_syntax noprefix
 
@@ -37,9 +40,18 @@ efi_main:
     mov QWORD PTR [rip + silica_plat_image_handle], rcx
     mov QWORD PTR [rip + silica_plat_system_table], rdx
     call silica_plat_relocate
-    call silica_plat_tls_init
     lea rdi, [rip + .Lboot_line]
     call silica_plat_puts
+    call silica_plat_calibrate_tsc
+    call silica_plat_leave_firmware
+    cli
+    call silica_plat_cpu_init
+    lea rdi, [rip + silica_plat_memory_map]
+    mov rsi, QWORD PTR [rip + silica_plat_map_size]
+    mov rdx, QWORD PTR [rip + silica_plat_desc_size]
+    call silica_plat_pages_init
+    call silica_plat_tls_init
+    call silica_plat_threads_init
     call silica_plat_run_init_array
     xor edi, edi
     lea rsi, [rip + silica_plat_argv]
@@ -48,6 +60,87 @@ efi_main:
     mov edi, eax
     jmp silica_plat_exit
     .size efi_main, . - efi_main
+
+// The boot services this file calls, by their offset in EFI_BOOT_SERVICES (checked against EDK2
+// MdePkg/Include/Uefi/UefiSpec.h: the 24-byte header, then one 8-byte pointer per service in order) and
+// the system table's BootServices field (offset 96, same source). Calls use the Microsoft x64 convention:
+// arguments in rcx, rdx, r8, r9, then the stack above 32 bytes of shadow space; rax is the status, whose
+// top bit marks an error.
+    .set ST_BOOT_SERVICES, 96
+    .set BS_GET_MEMORY_MAP, 56
+    .set BS_EXIT_BOOT_SERVICES, 232
+    .set BS_STALL, 248
+    .set MEMORY_MAP_BYTES, 65536
+
+// silica_plat_calibrate_tsc: counts TSC ticks across BootServices->Stall(10 ms) (decision D-Q4) and
+// keeps ticks per second in silica_plat_tsc_hz and the starting count in silica_plat_tsc_start.
+    .type silica_plat_calibrate_tsc, @function
+silica_plat_calibrate_tsc:
+    push rbx
+    push r12
+    sub rsp, 40
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov rbx, rax
+    mov QWORD PTR [rip + silica_plat_tsc_start], rax
+    mov rax, QWORD PTR [rip + silica_plat_system_table]
+    mov rax, QWORD PTR [rax + ST_BOOT_SERVICES]
+    mov ecx, 10000
+    call QWORD PTR [rax + BS_STALL]
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub rax, rbx
+    imul rax, rax, 100
+    mov QWORD PTR [rip + silica_plat_tsc_hz], rax
+    add rsp, 40
+    pop r12
+    pop rbx
+    ret
+    .size silica_plat_calibrate_tsc, . - silica_plat_calibrate_tsc
+
+// silica_plat_leave_firmware: reads the memory map and calls ExitBootServices with its key (UEFI 2.10
+// §7.4), retrying when the map changed in between, as the specification allows. Nothing may call the
+// firmware between the two calls; the console is COM1, reached directly. Afterwards the map is the
+// pack's: conventional memory becomes the page allocator's (rt_uefi_libc.S).
+    .type silica_plat_leave_firmware, @function
+silica_plat_leave_firmware:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 48
+    mov r12d, 8                       // attempts
+9:
+    mov QWORD PTR [rip + silica_plat_map_size], MEMORY_MAP_BYTES
+    mov rax, QWORD PTR [rip + silica_plat_system_table]
+    mov rbx, QWORD PTR [rax + ST_BOOT_SERVICES]
+    lea rcx, [rip + silica_plat_map_size]
+    lea rdx, [rip + silica_plat_memory_map]
+    lea r8, [rip + silica_plat_map_key]
+    lea r9, [rip + silica_plat_desc_size]
+    lea rax, [rip + silica_plat_desc_version]
+    mov QWORD PTR [rsp + 32], rax
+    call QWORD PTR [rbx + BS_GET_MEMORY_MAP]
+    test rax, rax
+    js 10f
+    mov rcx, QWORD PTR [rip + silica_plat_image_handle]
+    mov rdx, QWORD PTR [rip + silica_plat_map_key]
+    call QWORD PTR [rbx + BS_EXIT_BOOT_SERVICES]
+    test rax, rax
+    jns 11f
+    dec r12d
+    jnz 9b
+10:
+    lea rdi, [rip + .Lfirmware_failed]
+    jmp silica_plat_missing
+11:
+    add rsp, 48
+    pop r13
+    pop r12
+    pop rbx
+    ret
+    .size silica_plat_leave_firmware, . - silica_plat_leave_firmware
 
 // Applies every R_X86_64_RELATIVE entry of the image's .rela section: *(base + offset) = base + addend.
 // Any other relocation type means the link went wrong; it is reported and the program ends.
@@ -142,6 +235,14 @@ silica_plat_image_handle:
     .globl silica_plat_system_table
 silica_plat_system_table:
     .quad 0
+silica_plat_map_size:
+    .quad 0
+silica_plat_map_key:
+    .quad 0
+silica_plat_desc_size:
+    .quad 0
+silica_plat_desc_version:
+    .quad 0
 silica_plat_argv:
     .quad .Lprogram_name
     .quad 0
@@ -149,6 +250,9 @@ silica_plat_envp:
     .quad 0
 
     .bss
+    .p2align 12
+silica_plat_memory_map:
+    .zero MEMORY_MAP_BYTES
     .p2align 6
 silica_plat_tls_area:
     .zero SILICA_PLAT_TLS_AREA + 64
@@ -160,6 +264,8 @@ silica_plat_tls_area:
     .asciz "SILICA pc_uefi: efi_main\n"
 .Lbad_relocation:
     .asciz "relocation type other than R_X86_64_RELATIVE"
+.Lfirmware_failed:
+    .asciz "GetMemoryMap or ExitBootServices failed"
 .Ltls_too_big:
     .asciz "thread-local block larger than SILICA_PLAT_TLS_AREA"
 

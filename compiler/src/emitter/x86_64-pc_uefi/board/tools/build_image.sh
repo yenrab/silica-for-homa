@@ -30,7 +30,7 @@ for unit in "${units[@]}"; do
   clang -c -x assembler -o "$obj" "$unit"
   objects+=("$obj")
 done
-for src in "$runtime"/rt_uefi_start.S "$runtime"/rt_uefi_platform.S; do
+for src in "$runtime"/rt_uefi_*.S; do
   obj="$work/$(basename "${src%.S}").o"
   clang -c -o "$obj" "$src"
   objects+=("$obj")

@@ -135,55 +135,13 @@ silica_plat_missing:
     .text
     .endm
 
-    // C library
-    MISSING atexit
-    MISSING calloc
-    MISSING free
-    MISSING malloc
-    MISSING malloc_usable_size
-    MISSING memcpy
-    MISSING memset
-    MISSING getenv
-    MISSING snprintf
-    MISSING exit
-    MISSING _exit
-    MISSING time
-    MISSING usleep
-    MISSING sysconf
-    MISSING sysinfo
-    MISSING dladdr
-    // files and descriptors
-    MISSING open
-    MISSING close
-    MISSING read
-    MISSING write
-    MISSING pipe2
-    MISSING poll
+    // C library (the rest is in rt_uefi_libc.S)
+    // files and descriptors (the rest are in rt_uefi_fd.S)
     MISSING select
     // memory
-    MISSING mmap
-    MISSING munmap
-    MISSING mprotect
-    MISSING madvise
     // clock
-    MISSING clock_gettime
-    // threads (cores, slot 8)
-    MISSING pthread_attr_destroy
-    MISSING pthread_attr_init
-    MISSING pthread_attr_setstacksize
-    MISSING pthread_create
-    MISSING pthread_detach
-    MISSING pthread_exit
-    MISSING pthread_getspecific
-    MISSING pthread_key_create
-    MISSING pthread_self
-    MISSING pthread_setaffinity_np
-    MISSING pthread_setspecific
+    // threads: rt_uefi_thread.S
     // signals (faults through the IDT, slot 9)
-    MISSING sigaction
-    MISSING sigaltstack
-    MISSING siglongjmp
-    MISSING __sigsetjmp
 
     .section .rodata
 .Lexit_marker:

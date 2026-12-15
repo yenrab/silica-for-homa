@@ -27,7 +27,7 @@ cp "$ovmf_vars" "$work/vars.fd"
 
 timeout "$limit" qemu-system-x86_64 \
   -machine q35 -accel "$accel" -cpu "$cpu" -m 512 -smp 1 \
-  -display none -serial stdio -monitor none -net none \
+  -display none -serial stdio -monitor none -net none -no-reboot \
   -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
   -drive if=pflash,format=raw,file="$work/vars.fd" \
   -drive format=raw,file=fat:rw:"$work/esp" \
