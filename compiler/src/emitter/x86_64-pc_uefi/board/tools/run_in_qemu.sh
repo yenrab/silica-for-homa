@@ -4,7 +4,8 @@
 #   run_in_qemu.sh <program.efi> [timeout-seconds]
 #
 # The program is put at EFI/BOOT/BOOTX64.EFI on a FAT drive QEMU builds from a directory, so OVMF boots
-# it with no shell. COM1 goes to standard output. The program ends through the isa-debug-exit device,
+# it with no shell. COM1 (the program's standard output, and the pack's own messages) goes to standard
+# output; COM2 (the program's standard error) goes to the file $SILICA_STDERR_FILE (default: discarded). The program ends through the isa-debug-exit device,
 # so QEMU's exit status is (n << 1) | 1 for program status n; this script prints the console and exits
 # with n (and 124 if the timeout fires first). The program's own exit marker \x02SILICA:EXIT:<n>\x03 is
 # on the console as well.
@@ -27,7 +28,7 @@ cp "$ovmf_vars" "$work/vars.fd"
 
 timeout "$limit" qemu-system-x86_64 \
   -machine q35 -accel "$accel" -cpu "$cpu" -m 512 -smp 1 \
-  -display none -serial stdio -monitor none -net none -no-reboot \
+  -display none -serial stdio -serial file:"${SILICA_STDERR_FILE:-/dev/null}" -monitor none -net none -no-reboot \
   -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
   -drive if=pflash,format=raw,file="$work/vars.fd" \
   -drive format=raw,file=fat:rw:"$work/esp" \

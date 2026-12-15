@@ -1,0 +1,98 @@
+// Slot 6 gate of a platform pack (compiler/design_documents/target_platform_packs_design.md, Appendix A):
+// one actor on one core: spawn, cast, cast-back and call. A pinger casts (:ping, n, self) to a ponger, which
+// casts (:pong, n) back, 1000 round trips; then main calls a counter actor three times and prints its
+// replies. The pinger ends the wait with the number of round trips.
+// Expected:
+//   round trips: 1000
+//   call: 1
+//   call: 2
+//   call: 3
+// exit status 0
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn reporter(report: string, state: int64) -> (:no_reply, int64) {
+    sequence proc[device_io, concurrency]
+        _: atom <- println(report);
+        _: boolean <- cast_exit(70)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn ponger(msg: (:ping, int64, actor_ref), state: int64) -> (:no_reply, int64) {
+    case msg of {
+        (:ping, n: int64, from: actor_ref) -> {
+            sequence proc[concurrency]
+                _: boolean <- cast(from, (:pong, n) impl ActorMessage {})
+            produces
+                pure (:no_reply, state + 1)
+            end
+        }
+    }
+}
+
+fn pinger(msg: (:go, actor_ref) | (:pong, int64), st: { peer: actor_ref, done: int64 }) -> (:no_reply, { peer: actor_ref, done: int64 }) {
+    case msg of {
+        (:go, peer: actor_ref) -> {
+            sequence proc[concurrency]
+                _: boolean <- cast(peer, (:ping, 1, self()) impl ActorMessage {})
+            produces
+                pure (:no_reply, { peer: peer, done: 0 })
+            end
+        };
+        (:pong, n: int64) -> case n >= 1000 of {
+            true -> {
+                sequence proc[concurrency]
+                    _: boolean <- cast_exit(n)
+                produces
+                    pure (:no_reply, { peer: st.peer, done: n })
+                end
+            };
+            false -> {
+                sequence proc[concurrency]
+                    _: boolean <- cast(st.peer, (:ping, n + 1, self()) impl ActorMessage {})
+                produces
+                    pure (:no_reply, { peer: st.peer, done: n })
+                end
+            }
+        }
+    }
+}
+
+fn counter(msg: :next, count: int64) -> (:reply, int64, int64) {
+    case msg of {
+        :next -> (:reply, count + 1, count + 1)
+    }
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        pong: actor_ref <- spawn(0, ponger, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        ping: actor_ref <- spawn({ peer: pong, done: 0 }, pinger, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(ping, (:go, pong) impl ActorMessage {});
+        trips: int64 <- wait_for_exit();
+        _: atom <- print("round trips: ");
+        _: atom <- print_int64(trips);
+        _: atom <- println("");
+        c: actor_ref <- spawn(0, counter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        one: int64 <- call(c, :next impl ActorMessage {});
+        two: int64 <- call(c, :next impl ActorMessage {});
+        three: int64 <- call(c, :next impl ActorMessage {});
+        _: atom <- print("call: ");
+        _: atom <- print_int64(one);
+        _: atom <- println("");
+        _: atom <- print("call: ");
+        _: atom <- print_int64(two);
+        _: atom <- println("");
+        _: atom <- print("call: ");
+        _: atom <- print_int64(three);
+        _: atom <- println("")
+    produces
+        pure 0
+    end
+}

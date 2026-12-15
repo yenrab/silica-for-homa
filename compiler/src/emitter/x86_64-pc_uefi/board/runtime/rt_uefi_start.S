@@ -22,8 +22,9 @@
     .intel_syntax noprefix
 
     .set SILICA_PLAT_TLS_AREA, 65536
+    .set MAIN_STACK, 0x800000
 
-    .text
+    .section .text.silica_plat, "ax", @progbits
     .globl efi_main
     .type efi_main, @function
 efi_main:
@@ -42,6 +43,10 @@ efi_main:
     call silica_plat_relocate
     lea rdi, [rip + .Lboot_line]
     call silica_plat_puts
+    lea rdi, [rip + ImageBase]
+    call silica_plat_put_hex
+    mov edi, 10
+    call silica_plat_putc
     call silica_plat_calibrate_tsc
     call silica_plat_leave_firmware
     cli
@@ -50,15 +55,28 @@ efi_main:
     mov rsi, QWORD PTR [rip + silica_plat_map_size]
     mov rdx, QWORD PTR [rip + silica_plat_desc_size]
     call silica_plat_pages_init
+    // main's stack: MAIN_STACK bytes from the page allocator, as Linux gives main 8 MiB; the firmware's
+    // stack is small and is the firmware's memory
+    mov edi, MAIN_STACK
+    call silica_plat_page_alloc
+    test rax, rax
+    jz 12f
+    lea rsp, [rax + MAIN_STACK]
     call silica_plat_tls_init
     call silica_plat_threads_init
     call silica_plat_run_init_array
+    call silica_plat_timer_start
+    lea rdi, [rip + .Lstart_marker]
+    call silica_plat_puts
     xor edi, edi
     lea rsi, [rip + silica_plat_argv]
     lea rdx, [rip + silica_plat_envp]
     call main
     mov edi, eax
     jmp silica_plat_exit
+12:
+    lea rdi, [rip + .Lno_main_stack]
+    jmp silica_plat_missing
     .size efi_main, . - efi_main
 
 // The boot services this file calls, by their offset in EFI_BOOT_SERVICES (checked against EDK2
@@ -260,10 +278,18 @@ silica_plat_tls_area:
     .section .rodata
 .Lprogram_name:
     .asciz "silica"
+// The raw targets' console protocol (as STM32-L476RG_raw/board/runtime/rt_start.S): this marker before
+// main, \x02SILICA:EXIT:<status>\x03 at the end (rt_uefi_platform.S). Everything between is the program's.
+.Lstart_marker:
+    .byte 0x02
+    .ascii "SILICA:START"
+    .byte 0x03, 0
 .Lboot_line:
-    .asciz "SILICA pc_uefi: efi_main\n"
+    .asciz "SILICA pc_uefi: efi_main, image at "
 .Lbad_relocation:
     .asciz "relocation type other than R_X86_64_RELATIVE"
+.Lno_main_stack:
+    .asciz "no memory for main's stack"
 .Lfirmware_failed:
     .asciz "GetMemoryMap or ExitBootServices failed"
 .Ltls_too_big:

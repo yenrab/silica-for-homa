@@ -14,10 +14,12 @@
 
     .set COM1_DATA, 0x3F8
     .set COM1_LSR, 0x3FD
+    .set COM2_DATA, 0x2F8
+    .set COM2_LSR, 0x2FD
     .set LSR_THR_EMPTY, 0x20
     .set DEBUG_EXIT_PORT, 0xF4
 
-    .text
+    .section .text.silica_plat, "ax", @progbits
 
 // silica_plat_putc(dil): one byte to COM1, waiting until the transmitter can take it.
     .globl silica_plat_putc
@@ -34,6 +36,29 @@ silica_plat_putc:
     out dx, al
     ret
     .size silica_plat_putc, . - silica_plat_putc
+
+// silica_plat_err_putc(dil): one byte to COM2, the program's standard error (fd 2): kept apart from standard
+// output as on a hosted system, so a harness can compare standard output alone. QEMU writes COM2 to a file
+// (run_in_qemu.sh). On a machine without COM2 the bytes are lost after a short wait.
+    .globl silica_plat_err_putc
+    .type silica_plat_err_putc, @function
+silica_plat_err_putc:
+    mov r11d, edi
+    mov edx, COM2_LSR
+    mov ecx, 100000
+16:
+    in al, dx
+    test al, LSR_THR_EMPTY
+    jnz 17f
+    dec ecx
+    jnz 16b
+    ret
+17:
+    mov edx, COM2_DATA
+    mov eax, r11d
+    out dx, al
+    ret
+    .size silica_plat_err_putc, . - silica_plat_err_putc
 
 // silica_plat_puts(rdi): a NUL-terminated string to COM1.
     .globl silica_plat_puts
@@ -78,6 +103,35 @@ silica_plat_put_decimal:
     ret
     .size silica_plat_put_decimal, . - silica_plat_put_decimal
 
+// silica_plat_put_hex(rdi): an unsigned 64-bit number in hexadecimal, 0x-prefixed, to COM1.
+    .globl silica_plat_put_hex
+    .type silica_plat_put_hex, @function
+silica_plat_put_hex:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov edi, '0'
+    call silica_plat_putc
+    mov edi, 'x'
+    call silica_plat_putc
+    mov r12d, 60
+6:
+    mov rax, rbx
+    mov ecx, r12d
+    shr rax, cl
+    and eax, 15
+    lea rcx, [rip + .Lhex_digits]
+    movzx edi, BYTE PTR [rcx + rax]
+    call silica_plat_putc
+    sub r12d, 4
+    jns 6b
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+    .size silica_plat_put_hex, . - silica_plat_put_hex
+
 // silica_plat_exit(edi): ends the program with status edi. Writes the raw targets' exit marker
 // (\x02SILICA:EXIT:<n>\x03) to the console, then asks QEMU to exit; on a machine without the debug-exit
 // device the write is ignored and the core halts.
@@ -91,8 +145,6 @@ silica_plat_exit:
     mov edi, ebx
     call silica_plat_put_decimal
     mov edi, 3
-    call silica_plat_putc
-    mov edi, 10
     call silica_plat_putc
     mov edx, DEBUG_EXIT_PORT
     mov eax, ebx
@@ -132,18 +184,19 @@ silica_plat_missing:
     .section .rodata
 .Lname_\name:
     .asciz "\name"
-    .text
+    .section .text.silica_plat, "ax", @progbits
     .endm
 
     // C library (the rest is in rt_uefi_libc.S)
     // files and descriptors (the rest are in rt_uefi_fd.S)
-    MISSING select
     // memory
     // clock
     // threads: rt_uefi_thread.S
     // signals (faults through the IDT, slot 9)
 
     .section .rodata
+.Lhex_digits:
+    .ascii "0123456789abcdef"
 .Lexit_marker:
     .asciz "\002SILICA:EXIT:"
 .Lmissing_line:

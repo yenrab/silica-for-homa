@@ -1,0 +1,84 @@
+// Slot 5 gate of a platform pack (compiler/design_documents/target_platform_packs_design.md, Appendix A):
+// the monotonic clock advances, and send_after delivers its message no earlier than asked. An actor reads
+// the clock, asks for a :tick in 50 ms, and on the tick checks that at least 50 ms and less than 5 s
+// have passed; it reports through cast_exit (1: in range, 2: too early, 3: too late).
+// Expected:
+//   clock advances
+//   timer in range
+// exit status 0
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn reporter(report: string, state: int64) -> (:no_reply, int64) {
+    sequence proc[device_io, concurrency]
+        _: atom <- println(report);
+        _: boolean <- cast_exit(70)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn verdict(elapsed: int64) -> int64 {
+    case elapsed < 50000000 of {
+        true -> 2;
+        false -> case elapsed >= 5000000000 of {
+            true -> 3;
+            false -> 1
+        }
+    }
+}
+
+fn ticker(msg: :start | :tick, t0: int64) -> (:no_reply, int64) {
+    case msg of {
+        :start -> {
+            sequence proc[concurrency]
+                now: int64 <- monotonic_time();
+                _: timer_ref <- send_after(50, self(), :tick impl ActorMessage {})
+            produces
+                pure (:no_reply, now)
+            end
+        };
+        :tick -> {
+            sequence proc[concurrency]
+                now: int64 <- monotonic_time();
+                _: boolean <- cast_exit(verdict(now - t0))
+            produces
+                pure (:no_reply, t0)
+            end
+        }
+    }
+}
+
+fn advances(a: int64, b: int64) -> string {
+    case b > a of {
+        true -> "clock advances";
+        false -> "clock does not advance"
+    }
+}
+
+fn in_range(code: int64) -> string {
+    case code of {
+        1 -> "timer in range";
+        2 -> "timer too early";
+        3 -> "timer too late";
+        _: int64 -> "timer: unexpected exit value"
+    }
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        a: int64 <- monotonic_time();
+        t: actor_ref <- spawn(0, ticker, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(t, :start impl ActorMessage {});
+        code: int64 <- wait_for_exit();
+        b: int64 <- monotonic_time();
+        _: atom <- println(advances(a, b));
+        _: atom <- println(in_range(code))
+    produces
+        pure 0
+    end
+}

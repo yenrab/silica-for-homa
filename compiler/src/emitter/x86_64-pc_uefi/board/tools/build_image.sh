@@ -49,4 +49,5 @@ tls_align="$(readelf -lW "$elf" | awk '$1 == "TLS" {print $NF}')"
 
 objcopy -j .text -j .reloc -j .data -j .tdata -j .dynamic -j .rela -j .dynsym \
         --target efi-app-x86_64 --subsystem=10 "$elf" "$out"
+cp "$elf" "${out%.efi}.elf"   # kept beside the image, for mapping addresses to symbols
 echo "build_image: $out ($(stat -c %s "$out") bytes, $(readelf -rW "$elf" | grep -c R_X86_64_RELATIVE) relocations)"

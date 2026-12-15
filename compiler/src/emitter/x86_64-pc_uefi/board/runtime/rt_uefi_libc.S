@@ -21,7 +21,7 @@
     .set MAX_KEYS, 64
     .set NSIG, 65
 
-    .text
+    .section .text.silica_plat, "ax", @progbits
 
 // ---- the page allocator ---------------------------------------------------------------------------
 

@@ -24,6 +24,10 @@ SECTIONS
   . = ALIGN(4096);
   .text : {
     _text = .;
+    /* the pack's own code: the timer never preempts a thread inside it (rt_uefi_thread.S) */
+    __plat_text_start = .;
+    *(.text.silica_plat)
+    __plat_text_end = .;
     *(.text .text.*)
     _etext = .;
   }

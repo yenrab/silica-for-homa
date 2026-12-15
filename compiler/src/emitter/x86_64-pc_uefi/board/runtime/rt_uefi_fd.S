@@ -5,7 +5,8 @@
 // pipe from cast_exit to wait_for_exit. Here:
 //
 //   fd 0       console input: COM1's receiver (16550 LSR bit 0, data ready; RBR at 0x3F8)
-//   fd 1, 2    console output: COM1 (silica_plat_putc)
+//   fd 1       standard output: COM1 (silica_plat_putc)
+//   fd 2       standard error: COM2 (silica_plat_err_putc), apart from standard output as on Linux
 //   fd 3 ...   pipe ends: in-memory ring buffers of PIPE_BYTES each
 //
 // Nothing blocks without a reason to wake: read on an empty pipe or with no console input answers -1
@@ -25,12 +26,13 @@
     .set KIND_CONSOLE_OUT, 2
     .set KIND_PIPE_READ, 3
     .set KIND_PIPE_WRITE, 4
+    .set KIND_CONSOLE_ERR, 5
     .set POLLIN, 1
     .set POLLOUT, 4
     .set COM1_DATA, 0x3F8
     .set COM1_LSR, 0x3FD
 
-    .text
+    .section .text.silica_plat, "ax", @progbits
 
 // silica_plat_fd(edi = fd) -> rax: the fd's entry (kind @0, pipe index @8), or 0 for a bad descriptor.
 // Descriptors 0 to 2 are fixed; the rest are in the table.
@@ -144,6 +146,8 @@ write:
     mov rcx, QWORD PTR [rax]
     cmp rcx, KIND_CONSOLE_OUT
     je 10f
+    cmp rcx, KIND_CONSOLE_ERR
+    je 33f
     cmp rcx, KIND_PIPE_WRITE
     jne 14f
     call silica_plat_pipe
@@ -174,6 +178,16 @@ write:
     call silica_plat_putc
     inc rbx
     jmp 11b
+    jmp 13f
+33:
+    xor ebx, ebx
+34:
+    cmp rbx, r13
+    jae 13f
+    movzx edi, BYTE PTR [r12 + rbx]
+    call silica_plat_err_putc
+    inc rbx
+    jmp 34b
 13:
     mov rax, r13
     pop r13
@@ -344,12 +358,142 @@ poll:
     ret
     .size poll, . - poll
 
+// select(nfds, readfds, writefds, exceptfds, timeout): fd_set is 1024 bits in 64-bit words, struct timeval
+// is { tv_sec, tv_usec } (to check against glibc's sys/select.h); a null timeout waits forever. The sets
+// are rewritten to the ready descriptors; exceptfds is cleared (nothing here has exceptional conditions).
+// Answers how many bits are set, waiting as poll does.
+    .globl select
+    .type select, @function
+select:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 296                      // [0, 128): read result, [128, 256): write result, 256: deadline
+    mov r12d, edi                     // nfds
+    mov r13, rsi                      // readfds
+    mov r14, rdx                      // writefds
+    test rcx, rcx
+    jz 40f
+    push r8
+    mov rdi, rcx
+    xor esi, esi
+    mov edx, 128
+    call memset
+    pop r8
+40:
+    xor eax, eax
+    test r8, r8
+    jz 41f
+    imul rax, QWORD PTR [r8], 1000000000
+    imul rcx, QWORD PTR [r8 + 8], 1000
+    add rax, rcx
+    mov QWORD PTR [rsp + 256], rax
+    call silica_plat_now_ns
+    add QWORD PTR [rsp + 256], rax
+    mov r15d, 1                       // 1: there is a deadline
+    jmp 42f
+41:
+    xor r15d, r15d
+42:
+    // one pass: the ready descriptors into the result sets
+    lea rdi, [rsp]
+    xor esi, esi
+    mov edx, 256
+    call memset
+    xor ebp, ebp                      // bits set
+    xor ebx, ebx                      // fd
+43:
+    cmp ebx, r12d
+    jae 47f
+    mov eax, ebx
+    shr eax, 6
+    mov ecx, ebx
+    and ecx, 63
+    test r13, r13
+    jz 44f
+    bt QWORD PTR [r13 + rax * 8], rcx
+    jnc 44f
+    mov edi, ebx
+    mov esi, POLLIN
+    call silica_plat_fd_ready
+    test eax, eax
+    jz 44f
+    mov eax, ebx
+    shr eax, 6
+    mov ecx, ebx
+    and ecx, 63
+    bts QWORD PTR [rsp + rax * 8], rcx
+    inc ebp
+44:
+    mov eax, ebx
+    shr eax, 6
+    mov ecx, ebx
+    and ecx, 63
+    test r14, r14
+    jz 46f
+    bt QWORD PTR [r14 + rax * 8], rcx
+    jnc 46f
+    mov edi, ebx
+    mov esi, POLLOUT
+    call silica_plat_fd_ready
+    test eax, eax
+    jz 46f
+    mov eax, ebx
+    shr eax, 6
+    mov ecx, ebx
+    and ecx, 63
+    bts QWORD PTR [rsp + 128 + rax * 8], rcx
+    inc ebp
+46:
+    inc ebx
+    jmp 43b
+47:
+    test ebp, ebp
+    jnz 49f
+    test r15d, r15d
+    jz 48f
+    call silica_plat_now_ns
+    cmp rax, QWORD PTR [rsp + 256]
+    jae 49f
+    // a zero timeout returns at once
+48:
+    call silica_plat_yield            // let the other threads run while this one waits
+    jmp 42b
+49:
+    test r13, r13
+    jz 50f
+    mov rdi, r13
+    lea rsi, [rsp]
+    mov edx, 128
+    call memcpy
+50:
+    test r14, r14
+    jz 51f
+    mov rdi, r14
+    lea rsi, [rsp + 128]
+    mov edx, 128
+    call memcpy
+51:
+    mov eax, ebp
+    add rsp, 296
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+    .size select, . - select
+
     .data
     .p2align 4
 silica_plat_fds:
     .quad KIND_CONSOLE_IN, 0
     .quad KIND_CONSOLE_OUT, 0
-    .quad KIND_CONSOLE_OUT, 0
+    .quad KIND_CONSOLE_ERR, 0
     .zero (MAX_FDS - 3) * 16
 silica_plat_pipe_count:
     .quad 0
