@@ -11,7 +11,7 @@
 //
 // Nothing blocks without a reason to wake: read on an empty pipe or with no console input answers -1
 // (EAGAIN), and poll waits only as long as it is told to, giving the core to the other threads while it
-// waits (rt_uefi_thread.S). Single core for now; slot 8 adds locks.
+// waits (rt_uefi_thread.S). Every function here is wrapped by rt_uefi_lock.S (the pack's lock).
 //
 // struct pollfd is { int fd; short events; short revents; }, 8 bytes; POLLIN 1, POLLOUT 4 (to check
 // against glibc's sys/poll.h).
@@ -64,9 +64,9 @@ silica_plat_pipe:
     .size silica_plat_pipe, . - silica_plat_pipe
 
 // pipe2(fds[2], flags): flags (O_CLOEXEC, O_NONBLOCK) change nothing here.
-    .globl pipe2
-    .type pipe2, @function
-pipe2:
+    .globl pipe2_unlocked
+    .type pipe2_unlocked, @function
+pipe2_unlocked:
     mov r8, QWORD PTR [rip + silica_plat_pipe_count]
     cmp r8, MAX_PIPES
     jae 5f
@@ -105,11 +105,11 @@ pipe2:
     mov DWORD PTR [rdi + 4], r11d
     xor eax, eax
     ret
-    .size pipe2, . - pipe2
+    .size pipe2_unlocked, . - pipe2_unlocked
 
-    .globl close
-    .type close, @function
-close:
+    .globl close_unlocked
+    .type close_unlocked, @function
+close_unlocked:
     cmp edi, 3
     jb 7f
     call silica_plat_fd
@@ -122,7 +122,7 @@ close:
 8:
     mov eax, -1
     ret
-    .size close, . - close
+    .size close_unlocked, . - close_unlocked
 
     .globl open
     .type open, @function
@@ -132,9 +132,9 @@ open:
     .size open, . - open
 
 // write(fd, buf, count) -> bytes written, or -1.
-    .globl write
-    .type write, @function
-write:
+    .globl write_unlocked
+    .type write_unlocked, @function
+write_unlocked:
     push rbx
     push r12
     push r13
@@ -200,12 +200,12 @@ write:
     pop r12
     pop rbx
     ret
-    .size write, . - write
+    .size write_unlocked, . - write_unlocked
 
 // read(fd, buf, count) -> bytes read (at least 1), or -1 when nothing is there (EAGAIN) or fd is bad.
-    .globl read
-    .type read, @function
-read:
+    .globl read_unlocked
+    .type read_unlocked, @function
+read_unlocked:
     push rbx
     push r12
     push r13
@@ -256,7 +256,7 @@ read:
     pop r12
     pop rbx
     ret
-    .size read, . - read
+    .size read_unlocked, . - read_unlocked
 
 // silica_plat_fd_ready(edi = fd, esi = events) -> eax: the events that are ready now.
     .type silica_plat_fd_ready, @function
@@ -302,9 +302,9 @@ silica_plat_fd_ready:
 
 // poll(fds, nfds, timeout_ms): sets each revents; answers how many are ready. Waits up to timeout_ms
 // (forever when negative) for one to be ready, checking all of them in turn.
-    .globl poll
-    .type poll, @function
-poll:
+    .globl poll_unlocked
+    .type poll_unlocked, @function
+poll_unlocked:
     push rbx
     push r12
     push r13
@@ -347,6 +347,7 @@ poll:
     jae 31f
 32:
     call silica_plat_yield            // let the other threads run while this one waits
+    call silica_plat_lock_pause       // and let other cores into the pack
     jmp 27b
 31:
     mov eax, ebx
@@ -356,15 +357,15 @@ poll:
     pop r12
     pop rbx
     ret
-    .size poll, . - poll
+    .size poll_unlocked, . - poll_unlocked
 
 // select(nfds, readfds, writefds, exceptfds, timeout): fd_set is 1024 bits in 64-bit words, struct timeval
 // is { tv_sec, tv_usec } (to check against glibc's sys/select.h); a null timeout waits forever. The sets
 // are rewritten to the ready descriptors; exceptfds is cleared (nothing here has exceptional conditions).
 // Answers how many bits are set, waiting as poll does.
-    .globl select
-    .type select, @function
-select:
+    .globl select_unlocked
+    .type select_unlocked, @function
+select_unlocked:
     push rbx
     push rbp
     push r12
@@ -461,6 +462,7 @@ select:
     // a zero timeout returns at once
 48:
     call silica_plat_yield            // let the other threads run while this one waits
+    call silica_plat_lock_pause       // and let other cores into the pack
     jmp 42b
 49:
     test r13, r13
@@ -486,7 +488,7 @@ select:
     pop rbp
     pop rbx
     ret
-    .size select, . - select
+    .size select_unlocked, . - select_unlocked
 
     .data
     .p2align 4

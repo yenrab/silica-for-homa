@@ -27,7 +27,7 @@ cp "$efi" "$work/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$ovmf_vars" "$work/vars.fd"
 
 timeout "$limit" qemu-system-x86_64 \
-  -machine q35 -accel "$accel" -cpu "$cpu" -m 512 -smp 1 \
+  -machine q35 -accel "$accel" -cpu "$cpu" -m 512 -smp "${QEMU_SMP:-2}" \
   -display none -serial stdio -serial file:"${SILICA_STDERR_FILE:-/dev/null}" -monitor none -net none -no-reboot \
   -drive if=pflash,format=raw,readonly=on,file="$ovmf_code" \
   -drive if=pflash,format=raw,file="$work/vars.fd" \

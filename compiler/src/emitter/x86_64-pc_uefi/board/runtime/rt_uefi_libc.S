@@ -166,9 +166,9 @@ silica_plat_page_free:
 // releasing the same sizes never grows the heap (gate of slot 4). A class takes new blocks from its own
 // bump region, refilled REFILL_BYTES at a time. A large block is whole pages from the page allocator.
 
-    .globl malloc
-    .type malloc, @function
-malloc:
+    .globl malloc_unlocked
+    .type malloc_unlocked, @function
+malloc_unlocked:
     test rdi, rdi
     jnz 13f
     mov edi, 1
@@ -245,11 +245,11 @@ malloc:
     add rax, 16
 19:
     ret
-    .size malloc, . - malloc
+    .size malloc_unlocked, . - malloc_unlocked
 
-    .globl free
-    .type free, @function
-free:
+    .globl free_unlocked
+    .type free_unlocked, @function
+free_unlocked:
     test rdi, rdi
     jz 21f
     lea rax, [rdi - 16]
@@ -267,11 +267,11 @@ free:
     jmp silica_plat_page_free
 21:
     ret
-    .size free, . - free
+    .size free_unlocked, . - free_unlocked
 
-    .globl malloc_usable_size
-    .type malloc_usable_size, @function
-malloc_usable_size:
+    .globl malloc_usable_size_unlocked
+    .type malloc_usable_size_unlocked, @function
+malloc_usable_size_unlocked:
     xor eax, eax
     test rdi, rdi
     jz 23f
@@ -281,11 +281,11 @@ malloc_usable_size:
     sub rax, 16
 23:
     ret
-    .size malloc_usable_size, . - malloc_usable_size
+    .size malloc_usable_size_unlocked, . - malloc_usable_size_unlocked
 
-    .globl calloc
-    .type calloc, @function
-calloc:
+    .globl calloc_unlocked
+    .type calloc_unlocked, @function
+calloc_unlocked:
     mov rax, rdi
     mul rsi
     jo 24f
@@ -306,15 +306,15 @@ calloc:
     xor eax, eax
 25:
     ret
-    .size calloc, . - calloc
+    .size calloc_unlocked, . - calloc_unlocked
 
 // ---- memory mappings ------------------------------------------------------------------------------
 
 // mmap(addr, length, prot, flags, fd, offset): anonymous mappings only (MAP_ANONYMOUS, 0x20), anywhere
 // (an address hint is ignored, MAP_FIXED 0x10 is refused). Memory is zeroed. MAP_FAILED is -1.
-    .globl mmap
-    .type mmap, @function
-mmap:
+    .globl mmap_unlocked
+    .type mmap_unlocked, @function
+mmap_unlocked:
     test ecx, 0x10
     jnz 26f
     test ecx, 0x20
@@ -327,15 +327,15 @@ mmap:
 26:
     mov rax, -1
     ret
-    .size mmap, . - mmap
+    .size mmap_unlocked, . - mmap_unlocked
 
-    .globl munmap
-    .type munmap, @function
-munmap:
+    .globl munmap_unlocked
+    .type munmap_unlocked, @function
+munmap_unlocked:
     call silica_plat_page_free
     xor eax, eax
     ret
-    .size munmap, . - munmap
+    .size munmap_unlocked, . - munmap_unlocked
 
 // mprotect and madvise succeed and change nothing until the pack owns the page tables (slot 9 adds the
 // guard pages that mprotect asks for).
@@ -434,9 +434,9 @@ pthread_self:
 // sigaction(sig, act, oldact): glibc's struct sigaction, sa_handler @0, sa_mask (128 bytes) @8, sa_flags
 // @136, 152 bytes in all (to check against glibc's bits/sigaction.h). The handler and flags are kept per
 // signal; slot 9 routes processor faults to them.
-    .globl sigaction
-    .type sigaction, @function
-sigaction:
+    .globl sigaction_unlocked
+    .type sigaction_unlocked, @function
+sigaction_unlocked:
     test rdx, rdx
     jz 30f
     push rdi
@@ -461,13 +461,13 @@ sigaction:
 31:
     xor eax, eax
     ret
-    .size sigaction, . - sigaction
+    .size sigaction_unlocked, . - sigaction_unlocked
 
 // sigaltstack(ss, old_ss): stack_t is ss_sp @0, ss_flags @8, ss_size @16 (to check); the stack is kept
 // for slot 9. An old stack reads as disabled (SS_DISABLE, 2) the first time.
-    .globl sigaltstack
-    .type sigaltstack, @function
-sigaltstack:
+    .globl sigaltstack_unlocked
+    .type sigaltstack_unlocked, @function
+sigaltstack_unlocked:
     test rsi, rsi
     jz 32f
     lea r9, [rip + silica_plat_altstack]
@@ -490,20 +490,20 @@ sigaltstack:
 33:
     xor eax, eax
     ret
-    .size sigaltstack, . - sigaltstack
+    .size sigaltstack_unlocked, . - sigaltstack_unlocked
 
 // ---- system information -------------------------------------------------------------------------------
 //
 // sysconf names from glibc's bits/confname.h (to check): _SC_PAGESIZE 30, _SC_NPROCESSORS_CONF 83,
 // _SC_NPROCESSORS_ONLN 84, _SC_PHYS_PAGES 85, _SC_AVPHYS_PAGES 86. Any other name answers -1 and is
 // reported once on the console, so a name the runtime needs is noticed.
-    .globl sysconf
-    .type sysconf, @function
-sysconf:
+    .globl sysconf_unlocked
+    .type sysconf_unlocked, @function
+sysconf_unlocked:
     mov eax, 4096
     cmp edi, 30
     je 35f
-    mov eax, 1
+    mov rax, QWORD PTR [rip + silica_plat_ncpu]
     cmp edi, 83
     je 35f
     cmp edi, 84
@@ -524,13 +524,13 @@ sysconf:
     mov rax, -1
 35:
     ret
-    .size sysconf, . - sysconf
+    .size sysconf_unlocked, . - sysconf_unlocked
 
 // sysinfo(info): struct sysinfo on x86-64 (to check against glibc's sys/sysinfo.h): totalram @32,
 // freeram @40, procs (u16) @80, mem_unit (u32) @104, 112 bytes in all.
-    .globl sysinfo
-    .type sysinfo, @function
-sysinfo:
+    .globl sysinfo_unlocked
+    .type sysinfo_unlocked, @function
+sysinfo_unlocked:
     mov rdx, rdi
     mov ecx, 112
     xor eax, eax
@@ -546,7 +546,7 @@ sysinfo:
     mov DWORD PTR [rdx + 104], 1
     xor eax, eax
     ret
-    .size sysinfo, . - sysinfo
+    .size sysinfo_unlocked, . - sysinfo_unlocked
 
     .globl getenv
     .type getenv, @function
@@ -634,9 +634,9 @@ time:
     .size time, . - time
 
 // usleep(us): waits on the TSC, giving the core to the other threads meanwhile.
-    .globl usleep
-    .type usleep, @function
-usleep:
+    .globl usleep_unlocked
+    .type usleep_unlocked, @function
+usleep_unlocked:
     push rbx
     mov ebx, edi
     call silica_plat_now_ns
@@ -644,13 +644,14 @@ usleep:
     add rbx, rax
 37:
     call silica_plat_yield            // let the other threads run while this one sleeps
+    call silica_plat_lock_pause       // and let other cores into the pack
     call silica_plat_now_ns
     cmp rax, rbx
     jb 37b
     xor eax, eax
     pop rbx
     ret
-    .size usleep, . - usleep
+    .size usleep_unlocked, . - usleep_unlocked
 
 // ---- setjmp / longjmp -----------------------------------------------------------------------------------
 //

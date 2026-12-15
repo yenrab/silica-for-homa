@@ -10,6 +10,8 @@
 //   2. calibrates the TSC against BootServices->Stall, reads the memory map and leaves the firmware
 //      (ExitBootServices), turns interrupts off, installs the pack's GDT and SYSCALL entry
 //      (rt_uefi_cpu.S) and hands conventional memory to the page allocator (rt_uefi_libc.S);
+//   2a. (slot 8) finds the ACPI tables before leaving the firmware, and after its own setup starts every
+//      other core (rt_uefi_smp.S); the timer preempts threads on every core (rt_uefi_thread.S);
 //   3. sets up thread-local storage for the bootstrap core: a copy of .tdata, a zeroed .tbss, and the
 //      FS base (IA32_FS_BASE) pointing at the thread pointer, whose first word points at itself;
 //   4. runs .init_array (the runtime installs its fault handlers there);
@@ -48,8 +50,10 @@ efi_main:
     mov edi, 10
     call silica_plat_putc
     call silica_plat_calibrate_tsc
+    call silica_plat_acpi_find
     call silica_plat_leave_firmware
     cli
+    xor edi, edi
     call silica_plat_cpu_init
     lea rdi, [rip + silica_plat_memory_map]
     mov rsi, QWORD PTR [rip + silica_plat_map_size]
@@ -65,7 +69,15 @@ efi_main:
     call silica_plat_tls_init
     call silica_plat_threads_init
     call silica_plat_run_init_array
+    xor edi, edi
     call silica_plat_timer_start
+    call silica_plat_smp_start
+    lea rdi, [rip + .Lcores_line]
+    call silica_plat_puts
+    mov rdi, QWORD PTR [rip + silica_plat_ncpu]
+    call silica_plat_put_decimal
+    mov edi, 10
+    call silica_plat_putc
     lea rdi, [rip + .Lstart_marker]
     call silica_plat_puts
     xor edi, edi
@@ -280,6 +292,8 @@ silica_plat_tls_area:
     .asciz "silica"
 // The raw targets' console protocol (as STM32-L476RG_raw/board/runtime/rt_start.S): this marker before
 // main, \x02SILICA:EXIT:<status>\x03 at the end (rt_uefi_platform.S). Everything between is the program's.
+.Lcores_line:
+    .asciz "SILICA pc_uefi: cores running: "
 .Lstart_marker:
     .byte 0x02
     .ascii "SILICA:START"
