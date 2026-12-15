@@ -575,10 +575,60 @@ _exit:
     jmp silica_plat_exit
     .size _exit, . - _exit
 
-// dladdr finds no symbol: failure reports name addresses only (as on the boards).
+// dladdr(addr, info): the function the address is in, from the table build_image.sh links in (every function's
+// offset from ImageBase and name, sorted): the last one at or below the address. Dl_info is dli_fname @0,
+// dli_fbase @8, dli_sname @16, dli_saddr @24 (glibc's dlfcn.h; to check). Answers 0 when no function is at or
+// below the address, or the address is outside the image's code.
     .globl dladdr
     .type dladdr, @function
 dladdr:
+    lea r8, [rip + ImageBase]
+    mov rax, rdi
+    sub rax, r8                                       // the offset
+    jb 41f
+    lea r9, [rip + __plat_text_start]
+    sub r9, r8
+    cmp rax, r9
+    jb 41f
+    lea r9, [rip + _etext]
+    sub r9, r8
+    cmp rax, r9
+    jae 41f
+    // binary search: the last entry whose offset is <= rax
+    lea r9, [rip + silica_plat_symtab]
+    mov r10, QWORD PTR [rip + silica_plat_symtab_count]
+    xor ecx, ecx                                      // lo
+    mov rdx, r10                                      // hi (exclusive)
+39:
+    cmp rcx, rdx
+    jae 40f
+    lea r11, [rcx + rdx]
+    shr r11, 1
+    mov rdi, r11
+    shl rdi, 4
+    cmp QWORD PTR [r9 + rdi], rax
+    ja 391f
+    lea rcx, [r11 + 1]
+    jmp 39b
+391:
+    mov rdx, r11
+    jmp 39b
+40:
+    test rcx, rcx
+    jz 41f
+    dec rcx
+    shl rcx, 4
+    lea rax, [rip + .Ldl_fname]
+    mov QWORD PTR [rsi], rax
+    mov QWORD PTR [rsi + 8], r8
+    mov rax, QWORD PTR [r9 + rcx + 8]
+    mov QWORD PTR [rsi + 16], rax
+    mov rax, QWORD PTR [r9 + rcx]
+    add rax, r8
+    mov QWORD PTR [rsi + 24], rax
+    mov eax, 1
+    ret
+41:
     xor eax, eax
     ret
     .size dladdr, . - dladdr
@@ -586,8 +636,8 @@ dladdr:
 // ---- time ---------------------------------------------------------------------------------------------
 //
 // The TSC, calibrated by efi_main against BootServices->Stall (decision D-Q4) into silica_plat_tsc_hz.
-// Every clock reads nanoseconds since that calibration; CLOCK_REALTIME is the same clock until the pack
-// reads the firmware's real-time clock.
+// The monotonic clocks read nanoseconds since that calibration; CLOCK_REALTIME adds the Unix time the firmware's
+// clock gave at start (rt_uefi_start.S, silica_plat_read_wall_clock).
 
 // silica_plat_now_ns() -> rax
     .globl silica_plat_now_ns
@@ -603,12 +653,23 @@ silica_plat_now_ns:
     ret
     .size silica_plat_now_ns, . - silica_plat_now_ns
 
+// clock_gettime(clock, ts): CLOCK_REALTIME (0) and CLOCK_REALTIME_COARSE (5) are Unix time (the firmware's clock
+// read at start, then the TSC); every other clock is the TSC since the calibration.
     .globl clock_gettime
     .type clock_gettime, @function
 clock_gettime:
     push rsi
+    push rdi
     call silica_plat_now_ns
+    pop rdi
     pop rsi
+    cmp edi, 0
+    je 361f
+    cmp edi, 5
+    jne 362f
+361:
+    add rax, QWORD PTR [rip + silica_plat_epoch_offset_ns]
+362:
     xor edx, edx
     mov ecx, 1000000000
     div rcx
@@ -623,6 +684,7 @@ clock_gettime:
 time:
     push rdi
     call silica_plat_now_ns
+    add rax, QWORD PTR [rip + silica_plat_epoch_offset_ns]
     pop rdi
     xor edx, edx
     mov ecx, 1000000000
@@ -932,6 +994,8 @@ snprintf:
     .section .rodata
 .Lsysconf_unknown:
     .asciz "SILICA pc_uefi: sysconf answers -1 for name "
+.Ldl_fname:
+    .asciz "silica"
 .Lsn_null:
     .asciz "(null)"
 .Lsn_digits:
@@ -947,6 +1011,9 @@ silica_plat_tsc_hz:
     .quad 1000000000
     .globl silica_plat_tsc_start
 silica_plat_tsc_start:
+    .quad 0
+    .globl silica_plat_epoch_offset_ns
+silica_plat_epoch_offset_ns:
     .quad 0
 
     .bss

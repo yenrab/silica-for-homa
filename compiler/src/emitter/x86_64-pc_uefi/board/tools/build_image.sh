@@ -36,10 +36,44 @@ for src in "$runtime"/rt_uefi_*.S; do
   objects+=("$obj")
 done
 
+# The symbol table dladdr searches (rt_uefi_libc.S): every function, sorted by address. A first link without it
+# gives the addresses; the table is data, placed after all code, so the second link moves no function (checked).
+symtab_obj() {   # symtab_obj <elf or ""> <out.o>
+  local src="$work/symtab.S"
+  {
+    echo '    .section .rodata.silica_symtab, "a"'
+    echo '    .p2align 3'
+    echo '    .globl silica_plat_symtab_count'
+    echo 'silica_plat_symtab_count:'
+    if [ -n "$1" ]; then
+      nm -n --defined-only "$1" | awk '$2 ~ /^[tT]$/ && $3 !~ /^\./ { n++ } END { printf "    .quad %d\n", n }'
+      echo '    .globl silica_plat_symtab'
+      echo 'silica_plat_symtab:'
+      nm -n --defined-only "$1" | awk '$2 ~ /^[tT]$/ && $3 !~ /^\./ { printf "    .quad 0x%s, .Lsym%d\n", $1, n++ }'
+      nm -n --defined-only "$1" | awk '$2 ~ /^[tT]$/ && $3 !~ /^\./ { printf ".Lsym%d: .asciz \"%s\"\n", n++, $3 }'
+    else
+      echo '    .quad 0'
+      echo '    .globl silica_plat_symtab'
+      echo 'silica_plat_symtab:'
+    fi
+    echo '    .section .note.GNU-stack, "", @progbits'
+  } > "$src"
+  clang -c -o "$2" "$src"
+}
+
+link() {   # link <out.elf> <symtab.o>
+  ld -static -pie --no-dynamic-linker -nostdlib -Bsymbolic -z norelro -z noexecstack \
+     -T "$runtime/silica_pc_uefi.ld" -o "$1" "${objects[@]}" "$2" \
+    || die "link failed (an undefined symbol is a service rt_uefi_platform.S must provide or stub)"
+}
+
+symtab_obj "" "$work/symtab0.o"
+link "$work/first.elf" "$work/symtab0.o"
+symtab_obj "$work/first.elf" "$work/symtab.o"
 elf="$work/program.elf"
-ld -static -pie --no-dynamic-linker -nostdlib -Bsymbolic -z norelro -z noexecstack \
-   -T "$runtime/silica_pc_uefi.ld" -o "$elf" "${objects[@]}" \
-  || die "link failed (an undefined symbol is a service rt_uefi_platform.S must provide or stub)"
+link "$elf" "$work/symtab.o"
+cmp -s <(nm -n --defined-only "$work/first.elf" | awk '$2 ~ /^[tT]$/') <(nm -n --defined-only "$elf" | awk '$2 ~ /^[tT]$/') \
+  || die "the second link moved a function; the symbol table would be wrong"
 
 # The start code applies only R_X86_64_RELATIVE relocations and assumes a TLS segment aligned to 64.
 others="$(readelf -rW "$elf" | awk '/R_X86_64_/ && $3 != "R_X86_64_RELATIVE" {print $3}' | sort -u)"

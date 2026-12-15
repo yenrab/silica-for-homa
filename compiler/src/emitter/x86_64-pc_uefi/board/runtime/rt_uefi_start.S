@@ -50,6 +50,7 @@ efi_main:
     mov edi, 10
     call silica_plat_putc
     call silica_plat_calibrate_tsc
+    call silica_plat_read_wall_clock
     call silica_plat_acpi_find
     call silica_plat_leave_firmware
     cli
@@ -146,6 +147,102 @@ silica_plat_calibrate_tsc:
     pop rbx
     ret
     .size silica_plat_calibrate_tsc, . - silica_plat_calibrate_tsc
+
+// silica_plat_read_wall_clock: RuntimeServices->GetTime (EFI_RUNTIME_SERVICES: the 24-byte header, then GetTime;
+// EFI_TIME: Year u16 @0, Month @2, Day @3, Hour @4, Minute @5, Second @6, Nanosecond u32 @8, TimeZone i16 @12, 0x7FF
+// unspecified, minutes to add to the local time for UTC; checked against EDK2 UefiSpec.h and UefiBaseType.h), as
+// Unix time, kept as an offset from silica_plat_now_ns in silica_plat_epoch_offset_ns (rt_uefi_libc.S). Days
+// from the civil date by the usual era algorithm (Howard Hinnant's days_from_civil).
+    .set ST_RUNTIME_SERVICES, 88
+    .set RS_GET_TIME, 24
+    .type silica_plat_read_wall_clock, @function
+silica_plat_read_wall_clock:
+    push rbx
+    push r12
+    sub rsp, 56                                       // 32 shadow, 16 EFI_TIME, 8 pad
+    mov rax, QWORD PTR [rip + silica_plat_system_table]
+    mov rax, QWORD PTR [rax + ST_RUNTIME_SERVICES]
+    lea rcx, [rsp + 32]
+    xor edx, edx
+    call QWORD PTR [rax + RS_GET_TIME]
+    test rax, rax
+    js 19f
+    movzx r8d, WORD PTR [rsp + 32]                    // y
+    movzx r9d, BYTE PTR [rsp + 34]                    // m
+    movzx r10d, BYTE PTR [rsp + 35]                   // d
+    // y -= (m <= 2)
+    cmp r9d, 2
+    ja 15f
+    dec r8
+15:
+    // era = y / 400 (y >= 0 here), yoe = y - era * 400
+    mov rax, r8
+    xor edx, edx
+    mov ecx, 400
+    div rcx
+    mov r11, rax                                      // era
+    mov rbx, rdx                                      // yoe
+    // doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1
+    lea rax, [r9 - 3]
+    cmp r9d, 2
+    ja 16f
+    lea rax, [r9 + 9]
+16:
+    imul rax, rax, 153
+    add rax, 2
+    xor edx, edx
+    mov ecx, 5
+    div rcx
+    add rax, r10
+    dec rax
+    mov r12, rax                                      // doy
+    // doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    imul rax, rbx, 365
+    mov rcx, rbx
+    shr rcx, 2
+    add rax, rcx
+    push rax
+    mov rax, rbx
+    xor edx, edx
+    mov ecx, 100
+    div rcx
+    mov rcx, rax
+    pop rax
+    sub rax, rcx
+    add rax, r12
+    // days = era * 146097 + doe - 719468
+    imul r11, r11, 146097
+    add rax, r11
+    sub rax, 719468
+    // seconds
+    imul rax, rax, 86400
+    movzx ecx, BYTE PTR [rsp + 36]
+    imul rcx, rcx, 3600
+    add rax, rcx
+    movzx ecx, BYTE PTR [rsp + 37]
+    imul rcx, rcx, 60
+    add rax, rcx
+    movzx ecx, BYTE PTR [rsp + 38]
+    add rax, rcx
+    movsx rcx, WORD PTR [rsp + 44]
+    cmp rcx, 0x7FF
+    je 17f
+    imul rcx, rcx, 60
+    add rax, rcx
+17:
+    imul rax, rax, 1000000000
+    mov ecx, DWORD PTR [rsp + 40]
+    add rax, rcx
+    mov rbx, rax
+    call silica_plat_now_ns
+    sub rbx, rax
+    mov QWORD PTR [rip + silica_plat_epoch_offset_ns], rbx
+19:
+    add rsp, 56
+    pop r12
+    pop rbx
+    ret
+    .size silica_plat_read_wall_clock, . - silica_plat_read_wall_clock
 
 // silica_plat_leave_firmware: reads the memory map and calls ExitBootServices with its key (UEFI 2.10
 // §7.4), retrying when the map changed in between, as the specification allows. Nothing may call the
