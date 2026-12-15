@@ -48,7 +48,24 @@ if out and not out.endswith(b"\n"):
 sys.stdout.write(sys.argv[2] + "\n")
 PY
 
-if cmp -s "$work/got" "$expected"; then
+# A trial whose expected output has a "[silica]" report line (a fault or an abort) is compared as the
+# repository compares such trials: standard output, then standard error, both sides through
+# trials/normalize_fatal_reports.awk (addresses and the like folded to <PTR>).
+compare_with="$expected"
+if grep -q '^\[silica\]' "$expected"; then
+  python3 -I - "$work/stderr" > "$work/err" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+mark = data.find(b"\x02SILICA:START\x03")
+sys.stdout.write(("" if mark < 0 else data[mark + len(b"\x02SILICA:START\x03"):].replace(b"\r", b"").decode("utf-8", "replace")))
+PY
+  { head -n -1 "$work/got"; cat "$work/err"; tail -n 1 "$work/got"; } > "$work/got_all"
+  awk -f "$repo/trials/normalize_fatal_reports.awk" "$work/got_all" > "$work/got"
+  awk -f "$repo/trials/normalize_fatal_reports.awk" "$expected" > "$work/expected"
+  compare_with="$work/expected"
+fi
+
+if cmp -s "$work/got" "$compare_with"; then
   echo "ok   $stem"
   exit 0
 fi

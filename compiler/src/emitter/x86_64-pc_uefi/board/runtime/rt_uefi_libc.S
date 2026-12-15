@@ -337,15 +337,7 @@ munmap_unlocked:
     ret
     .size munmap_unlocked, . - munmap_unlocked
 
-// mprotect and madvise succeed and change nothing until the pack owns the page tables (slot 9 adds the
-// guard pages that mprotect asks for).
-    .globl mprotect
-    .type mprotect, @function
-mprotect:
-    xor eax, eax
-    ret
-    .size mprotect, . - mprotect
-
+// mprotect is in rt_uefi_paging.S; madvise changes nothing.
     .globl madvise
     .type madvise, @function
 madvise:
@@ -463,30 +455,39 @@ sigaction_unlocked:
     ret
     .size sigaction_unlocked, . - sigaction_unlocked
 
-// sigaltstack(ss, old_ss): stack_t is ss_sp @0, ss_flags @8, ss_size @16 (to check); the stack is kept
-// for slot 9. An old stack reads as disabled (SS_DISABLE, 2) the first time.
+// sigaltstack(ss, old_ss): stack_t is ss_sp @0, ss_flags @8, ss_size @16 (emitter/linux_x86_64/regs/README.md
+// §6). The alternate stack is the calling thread's own (its TCB, rt_uefi_thread.S), where silica_plat_fault puts
+// a signal's frame (rt_uefi_cpu.S). A thread that set none reads as disabled (SS_DISABLE, 2).
+    .set T_ALT_SP, 296
+    .set T_ALT_FLAGS, 304
+    .set T_ALT_SIZE, 312
     .globl sigaltstack_unlocked
     .type sigaltstack_unlocked, @function
 sigaltstack_unlocked:
+    mov r9, QWORD PTR gs:[24]                         // the current TCB
+    test r9, r9
+    jz 33f
     test rsi, rsi
     jz 32f
-    lea r9, [rip + silica_plat_altstack]
-    mov rax, QWORD PTR [r9]
+    mov rax, QWORD PTR [r9 + T_ALT_SP]
     mov QWORD PTR [rsi], rax
-    mov rax, QWORD PTR [r9 + 8]
+    mov rax, QWORD PTR [r9 + T_ALT_FLAGS]
+    cmp QWORD PTR [r9 + T_ALT_SIZE], 0
+    jne 321f
+    mov eax, 2
+321:
     mov QWORD PTR [rsi + 8], rax
-    mov rax, QWORD PTR [r9 + 16]
+    mov rax, QWORD PTR [r9 + T_ALT_SIZE]
     mov QWORD PTR [rsi + 16], rax
 32:
     test rdi, rdi
     jz 33f
-    lea r9, [rip + silica_plat_altstack]
     mov rax, QWORD PTR [rdi]
-    mov QWORD PTR [r9], rax
-    mov rax, QWORD PTR [rdi + 8]
-    mov QWORD PTR [r9 + 8], rax
+    mov QWORD PTR [r9 + T_ALT_SP], rax
+    mov eax, DWORD PTR [rdi + 8]
+    mov QWORD PTR [r9 + T_ALT_FLAGS], rax
     mov rax, QWORD PTR [rdi + 16]
-    mov QWORD PTR [r9 + 16], rax
+    mov QWORD PTR [r9 + T_ALT_SIZE], rax
 33:
     xor eax, eax
     ret
@@ -972,9 +973,6 @@ silica_plat_sig_handlers:
 silica_plat_sig_flags:
     .zero NSIG * 4
     .p2align 3
-    .globl silica_plat_altstack
-silica_plat_altstack:
-    .zero 24
 
     .section .tbss, "awT", @nobits
     .p2align 3

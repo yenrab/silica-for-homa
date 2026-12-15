@@ -34,6 +34,7 @@
 //  128 .. 240      rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15 of a preempted thread
 //  248 .. 280      rip cs rflags rsp ss of a preempted thread
 //  288 affinity    the cores it may run on (bit n: core n; 0: any)
+//  296 .. 312      its alternate signal stack: sp, flags, size (sigaltstack, rt_uefi_libc.S)
 //  512 .. 1023     its SSE state (fxsave): of a preempted thread, or of one waiting in futex
 
     .intel_syntax noprefix
@@ -59,6 +60,9 @@
     .set T_REGS, 128
     .set T_FRAME, 248
     .set T_AFFINITY, 288
+    .set T_ALT_SP, 296
+    .set T_ALT_FLAGS, 304
+    .set T_ALT_SIZE, 312
     .set T_FXSAVE, 512
     .set FREE, 0
     .set RUNNABLE, 1
@@ -408,6 +412,9 @@ silica_plat_release:
     push rbx
     mov rbx, rdi
     mov rdi, QWORD PTR [rbx + T_STACK]
+    mov esi, 1
+    call silica_plat_set_page                         // the guard page, mapped again
+    mov rdi, QWORD PTR [rbx + T_STACK]
     mov rsi, QWORD PTR [rbx + T_STACK_SIZE]
     call silica_plat_page_free
     mov rdi, QWORD PTR [rbx + T_TLS]
@@ -466,6 +473,7 @@ pthread_create_unlocked:
     sub rsp, 8
     add r15, 4095
     and r15, -4096
+    add r15, 4096                                     // and a guard page below the stack
     mov rdi, r15
     call silica_plat_page_alloc
     test rax, rax
@@ -473,6 +481,9 @@ pthread_create_unlocked:
     mov rcx, QWORD PTR [rsp + 8]
     mov QWORD PTR [rcx + T_STACK], rax
     mov QWORD PTR [rcx + T_STACK_SIZE], r15
+    mov rdi, rax
+    xor esi, esi
+    call silica_plat_set_page                         // a stack overflow faults there (SIGSEGV)
     mov edi, KSTACK_BYTES
     call silica_plat_page_alloc
     test rax, rax
@@ -518,6 +529,9 @@ pthread_create_unlocked:
     mov QWORD PTR [rcx + T_KIND], KIND_YIELDED
     mov QWORD PTR [rcx + T_DEPTH], 1
     mov QWORD PTR [rcx + T_AFFINITY], 0
+    mov QWORD PTR [rcx + T_ALT_SP], 0
+    mov QWORD PTR [rcx + T_ALT_FLAGS], 0
+    mov QWORD PTR [rcx + T_ALT_SIZE], 0
     mov QWORD PTR [rcx + T_START], r13
     mov QWORD PTR [rcx + T_ARG], r14
     mov QWORD PTR [rcx + T_WOKEN], 0

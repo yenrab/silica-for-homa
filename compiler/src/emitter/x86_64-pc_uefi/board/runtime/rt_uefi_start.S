@@ -59,13 +59,20 @@ efi_main:
     mov rsi, QWORD PTR [rip + silica_plat_map_size]
     mov rdx, QWORD PTR [rip + silica_plat_desc_size]
     call silica_plat_pages_init
-    // main's stack: MAIN_STACK bytes from the page allocator, as Linux gives main 8 MiB; the firmware's
-    // stack is small and is the firmware's memory
-    mov edi, MAIN_STACK
+    call silica_plat_paging_init
+    // main's stack: MAIN_STACK bytes from the page allocator, as Linux gives main 8 MiB (the firmware's
+    // stack is small and is the firmware's memory), with an unmapped guard page below it: main is not an
+    // actor, its stack does not grow, and overflowing it is a fault (SIGSEGV, status 70; spec §15.1.2.2)
+    mov edi, MAIN_STACK + 4096
     call silica_plat_page_alloc
     test rax, rax
     jz 12f
-    lea rsp, [rax + MAIN_STACK]
+    push rax
+    mov rdi, rax
+    xor esi, esi
+    call silica_plat_set_page
+    pop rax
+    lea rsp, [rax + 4096 + MAIN_STACK]
     call silica_plat_tls_init
     call silica_plat_threads_init
     call silica_plat_run_init_array
@@ -80,6 +87,16 @@ efi_main:
     call silica_plat_putc
     lea rdi, [rip + .Lstart_marker]
     call silica_plat_puts
+    // the same marker on COM2 (standard error), where the firmware writes its own messages first
+    lea rbx, [rip + .Lstart_marker]
+13:
+    movzx edi, BYTE PTR [rbx]
+    test edi, edi
+    jz 14f
+    call silica_plat_err_putc
+    inc rbx
+    jmp 13b
+14:
     xor edi, edi
     lea rsi, [rip + silica_plat_argv]
     lea rdx, [rip + silica_plat_envp]

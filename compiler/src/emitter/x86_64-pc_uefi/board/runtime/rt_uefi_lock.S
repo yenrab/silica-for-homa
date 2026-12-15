@@ -124,6 +124,7 @@ silica_plat_lock_pause:
     LOCKED malloc_usable_size
     LOCKED mmap
     LOCKED munmap
+    LOCKED mprotect
     LOCKED sigaction
     LOCKED sigaltstack
     LOCKED sysconf

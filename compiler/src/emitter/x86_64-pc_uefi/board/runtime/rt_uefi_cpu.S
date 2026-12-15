@@ -14,7 +14,7 @@
 //     acknowledged and ignored.
 //   - Each core's local APIC timer, periodic, QUANTUM_US a period, calibrated once against the TSC on the
 //     bootstrap core; its interrupt preempts the running thread (rt_uefi_thread.S). The legacy PIC is masked.
-//   - SYSCALL: the runtime makes a few Linux system calls (write 1, writev 20, futex 202, getrandom 318). The
+//   - SYSCALL: the runtime makes a few Linux system calls (write 1, writev 20, exit 60, futex 202, exit_group 231, getrandom 318). The
 //     dispatcher switches to the calling thread's own kernel stack at once, takes the pack's lock
 //     (rt_uefi_lock.S), and returns without touching the caller's stack; around a futex wait (which may
 //     switch threads, and cores) it keeps the caller's SSE state, which the kernel preserves on Linux.
@@ -191,6 +191,10 @@ silica_plat_idt_build:
     jne 41f
     lea rax, [rip + silica_plat_isr_timer]
 41:
+    cmp ecx, 0xFD
+    jne 42f
+    lea rax, [rip + silica_plat_isr_flush]
+42:
     cmp ecx, SPURIOUS_VECTOR
     jne 5f
     lea rax, [rip + silica_plat_isr_spurious]
@@ -357,24 +361,271 @@ silica_plat_fault_\v:
     FAULT_ERR 30
     FAULT_NOERR 31
 
-// silica_plat_fault: the fault report (status 70, as the boards'): vector, error code, RIP, faulting address
-// (CR2, for a page fault), core and thread, then the program ends. Slot 9 routes a fault in an actor to the
-// runtime's handlers instead, so it ends that actor only.
+// silica_plat_fault: a processor fault, on the core's IST2, [rsp] = vector, [rsp + 8] = error code, then the
+// interrupt frame (rip, cs, rflags, rsp, ss). As on Linux, a fault in the program is delivered as a signal to
+// the handler the runtime installed with sigaction (SA_SIGINFO; on the thread's alternate stack with
+// SA_ONSTACK): #PF and #GP as SIGSEGV, #DE and the floating-point faults as SIGFPE, #UD as SIGILL, #AC as
+// SIGBUS. The handler gets (sig, &siginfo, &ucontext) in a Linux signal frame and returns to
+// silica_plat_sigreturn, which resumes the (possibly changed) context. A fault in the pack's own code, or one
+// whose signal has no handler, gets the pack's fault report and ends the program (status 70).
+//
+// Layouts (verified on nix for the runtime, emitter/linux_x86_64/regs/README.md §6): siginfo_t 128 bytes,
+// si_signo 0, si_errno 4, si_code 8, si_addr 16; ucontext_t 968 bytes, uc_stack 16 (stack_t: sp, flags, size),
+// gregs from 40 in the order R8 R9 R10 R11 R12 R13 R14 R15 RDI RSI RBP RBX RDX RAX RCX RSP RIP EFL CSGSFS ERR
+// TRAPNO OLDMASK CR2, the FPU state pointer at 224; struct sigaction's SA_ONSTACK 0x08000000.
+    .set SA_ONSTACK, 0x08000000
+    .set SS_DISABLE, 2
+    .set T_ALT_SP, 296
+    .set T_ALT_FLAGS, 304
+    .set T_ALT_SIZE, 312
+    // after the 15 pushes below: the saved registers, then the vector, error and interrupt frame
+    .set F_R15, 0
+    .set F_R14, 8
+    .set F_R13, 16
+    .set F_R12, 24
+    .set F_R11, 32
+    .set F_R10, 40
+    .set F_R9, 48
+    .set F_R8, 56
+    .set F_RBP, 64
+    .set F_RDI, 72
+    .set F_RSI, 80
+    .set F_RDX, 88
+    .set F_RCX, 96
+    .set F_RBX, 104
+    .set F_RAX, 112
+    .set F_VEC, 120
+    .set F_ERR, 128
+    .set F_RIP, 136
+    .set F_CS, 144
+    .set F_RFLAGS, 152
+    .set F_RSP, 160
+    .set F_SS, 168
     .type silica_plat_fault, @function
 silica_plat_fault:
-    mov rbx, rsp
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rsp                                      // the fault frame
+    mov rax, QWORD PTR [rbx + F_RIP]
+    lea rcx, [rip + __plat_text_start]
+    cmp rax, rcx
+    jb 20f
+    lea rcx, [rip + __plat_text_end]
+    cmp rax, rcx
+    jb .Lfatal                                        // a fault in the pack itself
+20:
+    // the signal, its code and address
+    mov rax, QWORD PTR [rbx + F_VEC]
+    xor r12d, r12d                                    // signal
+    xor r13d, r13d                                    // si_code
+    mov r14, QWORD PTR [rbx + F_RIP]                  // si_addr
+    cmp eax, 14
+    jne 21f
+    mov r12d, 11
+    mov r13d, 1                                       // SEGV_MAPERR
+    test QWORD PTR [rbx + F_ERR], 1
+    jz 211f
+    mov r13d, 2                                       // SEGV_ACCERR
+211:
+    mov r14, cr2
+    jmp 29f
+21:
+    cmp eax, 13
+    jne 22f
+    mov r12d, 11
+    mov r13d, 0x80                                    // SI_KERNEL
+    xor r14d, r14d
+    jmp 29f
+22:
+    cmp eax, 0
+    jne 23f
+    mov r12d, 8
+    mov r13d, 1                                       // FPE_INTDIV
+    jmp 29f
+23:
+    cmp eax, 6
+    jne 24f
+    mov r12d, 4
+    mov r13d, 2                                       // ILL_ILLOPN
+    jmp 29f
+24:
+    cmp eax, 17
+    jne 25f
+    mov r12d, 7
+    mov r13d, 1                                       // BUS_ADRALN
+    mov r14, cr2
+    jmp 29f
+25:
+    cmp eax, 16
+    je 26f
+    cmp eax, 19
+    jne .Lfatal
+26:
+    mov r12d, 8                                       // SIGFPE
+29:
+    lea rcx, [rip + silica_plat_sig_handlers]
+    mov r15, QWORD PTR [rcx + r12 * 8]               // the handler
+    cmp r15, 1
+    jbe .Lfatal                                       // SIG_DFL (0) or SIG_IGN (1)
+    // the stack the frame goes on: the thread's alternate stack, or below the red zone
+    mov rdi, QWORD PTR [rbx + F_RSP]
+    sub rdi, 128
+    lea rcx, [rip + silica_plat_sig_flags]
+    test DWORD PTR [rcx + r12 * 4], SA_ONSTACK
+    jz 30f
+    mov rcx, QWORD PTR gs:[P_TCB]
+    test rcx, rcx
+    jz 30f
+    mov rax, QWORD PTR [rcx + T_ALT_SIZE]
+    test rax, rax
+    jz 30f
+    test QWORD PTR [rcx + T_ALT_FLAGS], SS_DISABLE
+    jnz 30f
+    mov rdx, QWORD PTR [rcx + T_ALT_SP]
+    mov rsi, QWORD PTR [rbx + F_RSP]
+    cmp rsi, rdx
+    jb 291f
+    lea r8, [rdx + rax]
+    cmp rsi, r8
+    jb 30f                                            // already on it: stay
+291:
+    lea rdi, [rdx + rax]
+30:
+    and rdi, -64
+    sub rdi, 512                                      // the FPU state (64-aligned)
+    mov r8, rdi                                       // F
+    fxsave [r8]
+    sub rdi, 128
+    mov r9, rdi                                       // siginfo
+    sub rdi, 968
+    and rdi, -16
+    mov r10, rdi                                      // ucontext
+    lea r11, [r10 - 8]                                // the handler's rsp: the return address
+    // zero siginfo and ucontext
+    push rdi
+    mov rdi, r10
+    mov rcx, r8
+    sub rcx, r10
+    xor eax, eax
+    cld
+    rep stosb
+    pop rdi
+    // siginfo
+    mov DWORD PTR [r9 + 0], r12d
+    mov DWORD PTR [r9 + 8], r13d
+    mov QWORD PTR [r9 + 16], r14
+    // ucontext: uc_stack, gregs, FPU pointer
+    mov rcx, QWORD PTR gs:[P_TCB]
+    test rcx, rcx
+    jz 31f
+    mov rax, QWORD PTR [rcx + T_ALT_SP]
+    mov QWORD PTR [r10 + 16], rax
+    mov rax, QWORD PTR [rcx + T_ALT_FLAGS]
+    mov DWORD PTR [r10 + 24], eax
+    mov rax, QWORD PTR [rcx + T_ALT_SIZE]
+    mov QWORD PTR [r10 + 32], rax
+31:
+    mov rax, QWORD PTR [rbx + F_R8]
+    mov QWORD PTR [r10 + 40], rax
+    mov rax, QWORD PTR [rbx + F_R9]
+    mov QWORD PTR [r10 + 48], rax
+    mov rax, QWORD PTR [rbx + F_R10]
+    mov QWORD PTR [r10 + 56], rax
+    mov rax, QWORD PTR [rbx + F_R11]
+    mov QWORD PTR [r10 + 64], rax
+    mov rax, QWORD PTR [rbx + F_R12]
+    mov QWORD PTR [r10 + 72], rax
+    mov rax, QWORD PTR [rbx + F_R13]
+    mov QWORD PTR [r10 + 80], rax
+    mov rax, QWORD PTR [rbx + F_R14]
+    mov QWORD PTR [r10 + 88], rax
+    mov rax, QWORD PTR [rbx + F_R15]
+    mov QWORD PTR [r10 + 96], rax
+    mov rax, QWORD PTR [rbx + F_RDI]
+    mov QWORD PTR [r10 + 104], rax
+    mov rax, QWORD PTR [rbx + F_RSI]
+    mov QWORD PTR [r10 + 112], rax
+    mov rax, QWORD PTR [rbx + F_RBP]
+    mov QWORD PTR [r10 + 120], rax
+    mov rax, QWORD PTR [rbx + F_RBX]
+    mov QWORD PTR [r10 + 128], rax
+    mov rax, QWORD PTR [rbx + F_RDX]
+    mov QWORD PTR [r10 + 136], rax
+    mov rax, QWORD PTR [rbx + F_RAX]
+    mov QWORD PTR [r10 + 144], rax
+    mov rax, QWORD PTR [rbx + F_RCX]
+    mov QWORD PTR [r10 + 152], rax
+    mov rax, QWORD PTR [rbx + F_RSP]
+    mov QWORD PTR [r10 + 160], rax
+    mov rax, QWORD PTR [rbx + F_RIP]
+    mov QWORD PTR [r10 + 168], rax
+    mov rax, QWORD PTR [rbx + F_RFLAGS]
+    mov QWORD PTR [r10 + 176], rax
+    mov rax, QWORD PTR [rbx + F_CS]
+    mov QWORD PTR [r10 + 184], rax
+    mov rax, QWORD PTR [rbx + F_ERR]
+    mov QWORD PTR [r10 + 192], rax
+    mov rax, QWORD PTR [rbx + F_VEC]
+    mov QWORD PTR [r10 + 200], rax
+    mov rax, cr2
+    mov QWORD PTR [r10 + 216], rax
+    mov QWORD PTR [r10 + 224], r8
+    // the return address: silica_plat_sigreturn
+    lea rax, [rip + silica_plat_sigreturn]
+    mov QWORD PTR [r11], rax
+    // into the handler: (sig, &siginfo, &ucontext) on the frame, RFLAGS as before less TF, DF and AC
+    mov QWORD PTR [rbx + F_RIP], r15
+    mov QWORD PTR [rbx + F_RSP], r11
+    and QWORD PTR [rbx + F_RFLAGS], ~0x40500
+    mov QWORD PTR [rbx + F_RDI], r12
+    mov QWORD PTR [rbx + F_RSI], r9
+    mov QWORD PTR [rbx + F_RDX], r10
+    mov QWORD PTR [rbx + F_RAX], 0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16                                       // the vector and error code
+    iretq
+
+// The pack's fault report: vector, error code, rip, cr2, core and thread; the program ends with status 70.
+.Lfatal:
     and rsp, -16
     lea rdi, [rip + .Lfault_line]
     call silica_plat_puts
-    mov rdi, QWORD PTR [rbx]
+    mov rdi, QWORD PTR [rbx + F_VEC]
     call silica_plat_put_decimal
     lea rdi, [rip + .Lfault_error]
     call silica_plat_puts
-    mov rdi, QWORD PTR [rbx + 8]
+    mov rdi, QWORD PTR [rbx + F_ERR]
     call silica_plat_put_hex
     lea rdi, [rip + .Lfault_rip]
     call silica_plat_puts
-    mov rdi, QWORD PTR [rbx + 16]
+    mov rdi, QWORD PTR [rbx + F_RIP]
     call silica_plat_put_hex
     lea rdi, [rip + .Lfault_cr2]
     call silica_plat_puts
@@ -393,6 +644,41 @@ silica_plat_fault:
     mov edi, 70
     jmp silica_plat_exit
     .size silica_plat_fault, . - silica_plat_fault
+
+// silica_plat_sigreturn: where a signal handler returns, rsp = the ucontext. Resumes the context it holds
+// (the handler may have changed it): the FPU state, then every register and the interrupt frame, as iretq
+// wants it, built on the core's resume stack.
+    .globl silica_plat_sigreturn
+    .type silica_plat_sigreturn, @function
+silica_plat_sigreturn:
+    cli
+    mov rax, rsp
+    mov rcx, QWORD PTR [rax + 224]
+    fxrstor [rcx]
+    mov rsp, QWORD PTR gs:[0]
+    add rsp, 128
+    push 0x10                                         // ss
+    push QWORD PTR [rax + 160]                        // rsp
+    push QWORD PTR [rax + 176]                        // rflags
+    push 0x08                                         // cs
+    push QWORD PTR [rax + 168]                        // rip
+    mov r8, QWORD PTR [rax + 40]
+    mov r9, QWORD PTR [rax + 48]
+    mov r10, QWORD PTR [rax + 56]
+    mov r11, QWORD PTR [rax + 64]
+    mov r12, QWORD PTR [rax + 72]
+    mov r13, QWORD PTR [rax + 80]
+    mov r14, QWORD PTR [rax + 88]
+    mov r15, QWORD PTR [rax + 96]
+    mov rdi, QWORD PTR [rax + 104]
+    mov rsi, QWORD PTR [rax + 112]
+    mov rbp, QWORD PTR [rax + 120]
+    mov rbx, QWORD PTR [rax + 128]
+    mov rdx, QWORD PTR [rax + 136]
+    mov rcx, QWORD PTR [rax + 152]
+    mov rax, QWORD PTR [rax + 144]
+    iretq
+    .size silica_plat_sigreturn, . - silica_plat_sigreturn
 
 // ---- SYSCALL ------------------------------------------------------------------------------------------
 //
@@ -425,6 +711,10 @@ silica_plat_syscall_entry:
     je .Lsys_futex
     cmp eax, 318
     je .Lsys_getrandom
+    cmp eax, 231
+    je .Lsys_exit
+    cmp eax, 60
+    je .Lsys_exit
     mov rbx, rax
     lea rdi, [rip + .Lsys_unknown]
     call silica_plat_puts
@@ -434,6 +724,10 @@ silica_plat_syscall_entry:
     call silica_plat_putc
     mov rax, -ENOSYS
     jmp .Lsys_return
+
+// exit_group(status) and exit(status): the program ends (one process: both end it).
+.Lsys_exit:
+    jmp silica_plat_exit
 
 .Lsys_write:
     call write_unlocked
