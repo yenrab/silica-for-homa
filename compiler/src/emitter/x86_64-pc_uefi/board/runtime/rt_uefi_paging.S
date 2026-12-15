@@ -198,6 +198,112 @@ silica_plat_set_page:
     ret
     .size silica_plat_set_page, . - silica_plat_set_page
 
+// silica_plat_map_uncached(rdi = base, rsi = size): makes [base, base + size) strong uncacheable (PCD and PWT
+// set: PAT entry 3, UC by default, which overrides the MTRRs; decision D-Q2 for device memory), for the device
+// windows found at start. Below 64 GiB the 2 MiB pages (or the 4 KiB pages of a split one) of the range are
+// marked; from 64 GiB to 512 GiB the 1 GiB pages; above 512 GiB, where no table maps anything yet, a new PDPT
+// of uncacheable 1 GiB pages is made for each 512 GiB the range touches. Called at start, before the other
+// cores run, so only this core's TLB is flushed. Returns eax 0, or -1 for no memory for a table.
+    .set UC_BITS, 0x18
+    .globl silica_plat_map_uncached
+    .type silica_plat_map_uncached, @function
+silica_plat_map_uncached:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    and r12, -PAGE                                    // the address
+    lea r13, [rdi + rsi]                              // the end
+20:
+    cmp r12, r13
+    jae 29f
+    mov rax, r12
+    shr rax, 39
+    jnz 25f                                           // above 512 GiB
+    mov rax, r12
+    shr rax, 30
+    mov rcx, QWORD PTR [rip + silica_plat_pdpt]
+    lea rbx, [rcx + rax * 8]                          // the PDPT entry
+    cmp rax, PD_GIB
+    jb 21f
+    or QWORD PTR [rbx], UC_BITS                       // a 1 GiB page
+    mov rax, 0x40000000
+    jmp 28f
+21:
+    mov rbx, QWORD PTR [rbx]
+    and rbx, -PAGE                                    // the PD
+    mov rax, r12
+    shr rax, 21
+    and eax, 511
+    lea rbx, [rbx + rax * 8]                          // the PD entry
+    test QWORD PTR [rbx], 0x80
+    jz 22f
+    or QWORD PTR [rbx], UC_BITS                       // a 2 MiB page
+    mov rax, 0x200000
+    jmp 28f
+22:
+    mov rbx, QWORD PTR [rbx]
+    and rbx, -PAGE                                    // the PT
+    mov rax, r12
+    shr rax, 12
+    and eax, 511
+    or QWORD PTR [rbx + rax * 8], UC_BITS             // a 4 KiB page
+    mov rax, PAGE
+    jmp 28f
+25:
+    // above 512 GiB: the PML4 entry, made the first time with uncacheable 1 GiB pages
+    mov r14, QWORD PTR [rip + silica_plat_pml4]
+    and eax, 511
+    lea r14, [r14 + rax * 8]
+    test QWORD PTR [r14], 1
+    jnz 27f
+    mov edi, PAGE
+    call silica_plat_page_alloc
+    test rax, rax
+    jz 30f
+    mov rdx, r12
+    shr rdx, 39
+    shl rdx, 39                                       // the 512 GiB's base
+    xor ecx, ecx
+26:
+    mov r8, rcx
+    shl r8, 30
+    add r8, rdx
+    or r8, P_RW_PS | UC_BITS
+    mov QWORD PTR [rax + rcx * 8], r8
+    inc ecx
+    cmp ecx, 512
+    jb 26b
+    or rax, P_RW
+    mov QWORD PTR [r14], rax
+27:
+    movabs rax, 0x8000000000
+28:
+    // to the next page of the size just marked
+    mov rcx, rax
+    dec rcx
+    or r12, rcx
+    inc r12
+    jmp 20b
+29:
+    mov rax, cr3
+    mov cr3, rax
+    xor eax, eax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+30:
+    mov eax, -1
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+    .size silica_plat_map_uncached, . - silica_plat_map_uncached
+
 // The flush interrupt: reload CR3 (the whole TLB but global pages, which the pack does not use).
     .globl silica_plat_isr_flush
     .type silica_plat_isr_flush, @function

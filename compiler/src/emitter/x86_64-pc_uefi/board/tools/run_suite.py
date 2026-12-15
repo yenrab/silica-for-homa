@@ -5,7 +5,8 @@
 
 For each <stem>.silica with a <stem>.scout (or <stem>.scout.multiset) next to it:
 
-  1. compile it with $SILICA_COMPILER (default: the linux_x86_64 compiler built from this tree), under its own name
+  1. compile it with $SILICA_COMPILER (default: the x86_64-pc_uefi compiler built from this tree, else the
+     linux_x86_64 one), under its own name
      (the module's name, which its symbols carry);
   2. link it into a UEFI image (build_image.sh) and boot it under QEMU q35 with OVMF and KVM: COM1 (standard
      output) is read live, COM2 (standard error) goes to a file;
@@ -37,6 +38,19 @@ START = b"\x02SILICA:START\x03"
 EXIT_RE = re.compile(rb"\x02SILICA:EXIT:(-?\d+)\x03")
 
 
+def net_args(trial):
+    """QEMU's network for a trial: none, or what <trial>.qemu_net names (user, or tap:<interface>), a modern
+    virtio-net without an option ROM, as run_in_qemu.sh's QEMU_NET."""
+    f = trial.with_suffix(".qemu_net")
+    kind = f.read_text().strip() if f.exists() else "none"
+    dev = ["-device", "virtio-net-pci,disable-legacy=on,netdev=n0,mac=52:54:00:5a:00:01,romfile="]
+    if kind == "user":
+        return ["-netdev", "user,id=n0"] + dev
+    if kind.startswith("tap:"):
+        return ["-netdev", "tap,id=n0,ifname=%s,script=no,downscript=no" % kind[4:]] + dev
+    return ["-net", "none"]
+
+
 def normalize(text):
     if not NORMALIZER.exists():
         return text
@@ -61,10 +75,16 @@ def run_one(trial, smp, timeout, keep):
         proj.mkdir()
         shutil.copy(trial, proj / trial.name)                  # its own name: the module, and its symbols
         env = dict(os.environ, SILICA_SKIP_UPDATE_CHECK="1", SILICA_SKIP_CLI_UPDATE="1")
-        env.setdefault("SILICA_COMPILER", str(REPO / "compiler" / "build" / "linux_x86_64" / "silica-compiler"))
+        own = REPO / "compiler" / "build" / "x86_64-pc_uefi" / "silica-compiler"   # this target's, once built
+        env.setdefault("SILICA_COMPILER", str(own if own.exists() else REPO / "compiler" / "build" / "linux_x86_64" / "silica-compiler"))
         b = subprocess.run(["silica", "build", str(proj / trial.name)], capture_output=True, env=env)
         if b.returncode != 0:
-            return False, "compile failed:\n" + b.stdout.decode()[-1500:] + b.stderr.decode()[-500:]
+            # `silica build` ends with a hosted Linux link, which fails on what only this pack provides (the
+            # device check, for one); the image is built from the objects, so only a compile failure counts.
+            log = b.stdout.decode() + b.stderr.decode()
+            objs = list((proj / ".silica-build" / stem).glob("*.o"))
+            if not ("linking failed" in log and objs):
+                return False, "compile failed:\n" + b.stdout.decode()[-1500:] + b.stderr.decode()[-500:]
         efi = work / (stem + ".efi")
         i = subprocess.run([str(TOOLS / "build_image.sh"), str(proj / ".silica-build" / stem), str(efi)], capture_output=True)
         if i.returncode != 0:
@@ -77,7 +97,7 @@ def run_one(trial, smp, timeout, keep):
         accel = os.environ.get("QEMU_ACCEL", "kvm")
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", accel, "-cpu", "host" if accel == "kvm" else "max",
                "-m", "512", "-smp", str(smp), "-display", "none", "-serial", "stdio",
-               "-serial", "file:" + str(stderr_file), "-monitor", "none", "-net", "none", "-no-reboot",
+               "-serial", "file:" + str(stderr_file), "-monitor", "none", *net_args(trial), "-no-reboot",
                "-drive", "if=pflash,format=raw,readonly=on,file=" + OVMF_CODE,
                "-drive", "if=pflash,format=raw,file=" + str(work / "vars.fd"),
                "-drive", "format=raw,file=fat:rw:" + str(work / "esp"),

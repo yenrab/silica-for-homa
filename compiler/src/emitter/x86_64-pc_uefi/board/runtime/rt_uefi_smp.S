@@ -72,9 +72,11 @@ silica_plat_acpi_find:
     ret
     .size silica_plat_acpi_find, . - silica_plat_acpi_find
 
-// silica_plat_madt() -> rax: the MADT (signature "APIC"), or 0.
-    .type silica_plat_madt, @function
-silica_plat_madt:
+// silica_plat_acpi_table(edi = signature, 4 ASCII bytes little-endian) -> rax: the first table in the
+// XSDT with that signature, or 0. Leaves every register but rax, rcx, rdx, r8 and the flags.
+    .globl silica_plat_acpi_table
+    .type silica_plat_acpi_table, @function
+silica_plat_acpi_table:
     mov rax, QWORD PTR [rip + silica_plat_rsdp]
     test rax, rax
     jz 6f
@@ -88,7 +90,7 @@ silica_plat_madt:
     cmp rdx, rcx
     jae 6f
     mov r8, QWORD PTR [rdx]
-    cmp DWORD PTR [r8], 0x43495041                   // "APIC"
+    cmp DWORD PTR [r8], edi
     je 5f
     add rdx, 8
     jmp 4b
@@ -97,6 +99,16 @@ silica_plat_madt:
     ret
 6:
     xor eax, eax
+    ret
+    .size silica_plat_acpi_table, . - silica_plat_acpi_table
+
+// silica_plat_madt() -> rax: the MADT (signature "APIC"), or 0.
+    .type silica_plat_madt, @function
+silica_plat_madt:
+    push rdi
+    mov edi, 0x43495041                              // "APIC"
+    call silica_plat_acpi_table
+    pop rdi
     ret
     .size silica_plat_madt, . - silica_plat_madt
 

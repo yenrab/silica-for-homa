@@ -61,6 +61,13 @@ efi_main:
     mov rdx, QWORD PTR [rip + silica_plat_desc_size]
     call silica_plat_pages_init
     call silica_plat_paging_init
+    call silica_plat_devices_init                    // the device windows (rt_uefi_device.S)
+    lea rdi, [rip + .Lpci_line]
+    call silica_plat_puts
+    mov edi, DWORD PTR [0x7018]                       // the functions recorded (rt_uefi_device.S descriptor)
+    call silica_plat_put_decimal
+    mov edi, 10
+    call silica_plat_putc
     // main's stack: MAIN_STACK bytes from the page allocator, as Linux gives main 8 MiB (the firmware's
     // stack is small and is the firmware's memory), with an unmapped guard page below it: main is not an
     // actor, its stack does not grow, and overflowing it is a fault (SIGSEGV, status 70; spec §15.1.2.2)
@@ -406,6 +413,8 @@ silica_plat_tls_area:
     .asciz "silica"
 // The raw targets' console protocol (as STM32-L476RG_raw/board/runtime/rt_start.S): this marker before
 // main, \x02SILICA:EXIT:<status>\x03 at the end (rt_uefi_platform.S). Everything between is the program's.
+.Lpci_line:
+    .asciz "pci functions: "
 .Lcores_line:
     .asciz "SILICA pc_uefi: cores running: "
 .Lstart_marker:
