@@ -2316,6 +2316,9 @@ silica_rt_actor_final_release:
 	mov	rbp, rsp
 	sub	rsp, 48
 	mov	QWORD PTR [rbp - 24], rdi
+# x86_64-pc_uefi: the platform takes back what the actor held (its device windows; rt_uefi_device.S).
+	call	silica_plat_actor_ended
+	mov	rdi, QWORD PTR [rbp - 24]
 # The monitors and links were settled earlier in the exit path, while the mailbox was drained
 # (silica_rt_watch_end, from silica_rt_actor_signal_pending_call_deaths).
 # The release log's block (+536; prims_actors_state_asm.silica silica_rt_state_retire) goes with the

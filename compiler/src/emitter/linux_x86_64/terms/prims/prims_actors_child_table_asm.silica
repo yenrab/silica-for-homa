@@ -38,7 +38,7 @@
 // start and restart copies from it into the new child's state area, a reused tombstone row frees it
 // before taking the new spec, and silica_rt_sb_unref frees it with the row. +152 is spare.
 // Offsets in row payload: +0 child_ref, +8 id atom, +16 agent_type, +24 start.0, +32 start.1, +40 restart atom,
-// +48 shutdown i64, +56 exit_done, +64 flavor atom (:plain | :dangerous), +72 supervisor_start_trampoline (0 for worker).
+// +48 shutdown i64, +56 exit_done, +64 flavor atom (:plain | :dangerous | :device), +72 supervisor_start_trampoline (0 for worker).
 // exit_done is a generation word: the identity (ACB #408) of the last child of the row that ended, stored
 // as that child's last act (silica_rt_row_exit_done_store) and never cleared; every wait on it is for
 // one identity (silica_rt_row_wait), so a stale value from an earlier incarnation never satisfies a
@@ -470,7 +470,13 @@ fn child_table_row_spec_buffer_asm(slot: string, pfx: string) -> string {
     concat(free_old, concat(copy, tail))
 }
 
-fn child_table_rt_spawn_child_row_by_flavor_asm(danger_idx: int64) -> string {
+// A :device row (device_idx, the program's :device atom; -1 when no program text spells it): the child is
+// a device worker. Its first message is :recover (recover_idx), cast before its id resolves, so no client
+// message can come first; every start of the row comes here, the first and every restart, so every
+// start begins with :recover (the behavior resets its hardware there; Supervisor docs, device spec §8).
+// Its id goes into the device registry (silica_rt_register_device_actor_named), where
+// cast_device_registered finds it, instead of the plain one.
+fn child_table_rt_spawn_child_row_by_flavor_asm(danger_idx: int64, device_idx: int64, recover_idx: int64) -> string {
     danger_cmp: string <- case danger_idx < 0 of {
         true -> "";
         false -> concat(concat("	mov	rax, QWORD PTR [rbp - 8]\n	mov	r9, QWORD PTR [rax + 64]\n	cmp	r9, ", atom_table@int64_to_decimal_string(danger_idx)), "\n	je	Lsscr_register_dangerous\n")
@@ -484,6 +490,14 @@ fn child_table_rt_spawn_child_row_by_flavor_asm(danger_idx: int64) -> string {
     danger_reg: string <- case danger_idx < 0 of {
         true -> "";
         false -> "Lsscr_register_dangerous:\n	mov	rdi, QWORD PTR [rbp - 24]\n	mov	rdi, QWORD PTR [rdi + 408]\n	mov	rax, QWORD PTR [rbp - 8]\n	mov	rsi, QWORD PTR [rax + 8]\n	call	silica_rt_register_dangerous_actor_named\n	jmp	Lsscr_register_plain\n"
+    };
+    device_cmp: string <- case device_idx < 0 or recover_idx < 0 of {
+        true -> "";
+        false -> concat(concat("	mov	rax, QWORD PTR [rbp - 8]\n	mov	r9, QWORD PTR [rax + 64]\n	cmp	r9, ", atom_table@int64_to_decimal_string(device_idx)), "\n	je	Lsscr_register_device\n")
+    };
+    device_reg: string <- case device_idx < 0 or recover_idx < 0 of {
+        true -> "";
+        false -> concat(concat("Lsscr_register_device:\n	mov	rdi, QWORD PTR [rbp - 24]\n	mov	rsi, ", atom_table@int64_to_decimal_string(recover_idx)), "\n	xor	edx, edx\n	call	silica_rt_actor_cast_flagged\n	mov	rdi, QWORD PTR [rbp - 24]\n	mov	rdi, QWORD PTR [rdi + 408]\n	mov	rax, QWORD PTR [rbp - 8]\n	mov	rsi, QWORD PTR [rax + 8]\n	call	silica_rt_register_device_actor_named\n	jmp	Lsscr_registered\n")
     };
     pre: string <- "	.globl	silica_rt_supervisor_spawn_child_row_by_flavor
 	.p2align	2
@@ -522,6 +536,7 @@ silica_rt_supervisor_spawn_child_row_by_flavor:
 	mov	rax, QWORD PTR [rbp - 8]
 	mov	rsi, QWORD PTR [rax + 8]
 	call	silica_rt_register_actor_named
+Lsscr_registered:
 	mfence
 	mov	rdi, QWORD PTR [rbp - 24]
 	cmp	DWORD PTR [rdi + 152], 0
@@ -544,7 +559,7 @@ Lsscr_done:
 	leave
 	ret
 ";
-    concat(concat(concat(concat(concat(pre, danger_flag), pre2), danger_cmp), mid), danger_reg)
+    concat(concat(concat(concat(concat(concat(concat(pre, danger_flag), pre2), danger_cmp), device_cmp), mid), danger_reg), device_reg)
 }
 
 // Phase E e3b: silica_rt_supervisor_materialize_init_children
@@ -2976,6 +2991,8 @@ fn emit_child_table_runtime_asm(table: { is_empty: boolean, index_map: { root: r
         o: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":one_for_all");
         r: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":rest_for_one");
         d: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":dangerous");
+        device_atom: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":device");
+        recover_atom: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":recover");
         dup: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":duplicate_child_id");
         // (:explicit, :shutdown): a child ended by its supervisor's orderly shutdown (§15.4.12.2).
         sd: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":shutdown");
@@ -2996,5 +3013,5 @@ fn emit_child_table_runtime_asm(table: { is_empty: boolean, index_map: { root: r
         er_unknown: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":unknown");
         er_foreign: int64 <- atom_table@lexeme_to_index_first_added_order(table, ":foreign_fault");
         er_chunk: string <- child_table_rt_exit_report_chunk(er_shape, er_normal, er_lang, er_mem, er_explicit, er_unknown, er_foreign);
-        concat(concat(concat(concat(concat(concat(concat(concat(concat(child_table_rt_asm_chunk_0(), child_table_rt_spawn_child_row_by_flavor_asm(d)), child_table_rt_asm_chunk_1(d, list_chunk)), child_table_rt_asm_chunk_2(d)), child_table_rt_asm_chunk_2b()), concat(child_table_rt_restart_breach_atom_chunk(brk), child_table_rt_duplicate_child_id_chunk(dup, sd, kd))), child_table_rt_asm_chunk_3(p, t, o, r)), child_table_rt_asm_chunk_4()), child_table_rt_asm_chunk_5()), concat(child_table_rt_asm_chunk_6(o), er_chunk))
+        concat(concat(concat(concat(concat(concat(concat(concat(concat(child_table_rt_asm_chunk_0(), child_table_rt_spawn_child_row_by_flavor_asm(d, device_atom, recover_atom)), child_table_rt_asm_chunk_1(d, list_chunk)), child_table_rt_asm_chunk_2(d)), child_table_rt_asm_chunk_2b()), concat(child_table_rt_restart_breach_atom_chunk(brk), child_table_rt_duplicate_child_id_chunk(dup, sd, kd))), child_table_rt_asm_chunk_3(p, t, o, r)), child_table_rt_asm_chunk_4()), child_table_rt_asm_chunk_5()), concat(child_table_rt_asm_chunk_6(o), er_chunk))
 }

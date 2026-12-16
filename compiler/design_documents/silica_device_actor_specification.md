@@ -330,7 +330,11 @@ After the actor runtime is up, **application** console print on OS-free targets 
 
 ## 8. Supervision
 
-A supervisor may restart a device worker. Restart does **not** reset the peripheral. The replacement behavior’s first work (or `Supervisor` init for a device supervisor, if added later) must run a documented **hardware `init` / `recover`**. Otherwise MMIO after crash is undefined.
+A supervisor may restart a device worker. Restart does **not** reset the peripheral. The replacement behavior’s first work must run a documented **hardware `init` / `recover`**. Otherwise MMIO after crash is undefined.
+
+A supervisor starts a device worker as a child with flavor `:device` (`silica-specification.md` §15.4.13.2). Its id begins with `:device_` and lives in the device registry, so clients reach it with `cast_device_registered`; its behavior is cast-only; and its message type includes `:recover`. The runtime delivers `:recover` as the first message of every start of the child, the first one and every restart, before any client can reach it: the behavior resets and re-initializes its device there. When the worker ends, for any reason, the runtime releases the windows it mapped (§5.1), so the replacement maps them again.
+
+`:device` children are the intended way to write drivers: an alternative to `:dangerous` (FFI) children, keeping the driver in Silica, under the effect and window rules of this document. This is guidance, not a rule the compiler checks.
 
 `link` / `monitor` on `device_actor_ref` follow ordinary actor rules once the type is accepted by those intrinsics; until specified, monitor a wrapper ordinary actor, not the device ref.
 
