@@ -5,9 +5,9 @@
 > [SOMA](https://github.com/yenrab/SOMA): Homa written in Silica and run raw (with no operating system) on x86-64.**
 > It is not the official Silica repository.
 >
-> The SOMA changes are on the branch
-> [`x86_64-pc_uefi-target-sheet`](https://github.com/yenrab/silica-for-homa/tree/x86_64-pc_uefi-target-sheet),
-> not on `main`:
+> The SOMA changes were made on the branch
+> [`x86_64-pc_uefi-target-sheet`](https://github.com/yenrab/silica-for-homa/tree/x86_64-pc_uefi-target-sheet)
+> and are merged into `main`:
 >
 > - the raw x86-64 target `x86_64-pc_uefi`: a UEFI application, run in QEMU/KVM, whose runtime is x86-64
 >   assembly with no C library (start-up, page tables, a scheduler on every core whose idle cores halt,
