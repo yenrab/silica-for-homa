@@ -14,6 +14,9 @@
 //     acknowledged and ignored.
 //   - Each core's local APIC timer, periodic, QUANTUM_US a period, calibrated once against the TSC on the
 //     bootstrap core; its interrupt preempts the running thread (rt_uefi_thread.S). The legacy PIC is masked.
+//   - An idle core halts (silica_plat_idle_halt): its timer is shortened to the nearest timed wait, never
+//     longer than a quantum, and any core that makes a thread runnable while a core is halted sends the
+//     others the wake interrupt (vector WAKE_VECTOR, acknowledged and ignored; silica_plat_wake_idle).
 //   - SYSCALL: the runtime makes a few Linux system calls (write 1, writev 20, exit 60, futex 202, exit_group 231, getrandom 318). The
 //     dispatcher switches to the calling thread's own kernel stack at once, takes the pack's lock
 //     (rt_uefi_lock.S), and returns without touching the caller's stack; around a futex wait (which may
@@ -46,6 +49,8 @@
     .set TIMER_VECTOR, 32
     .set SPURIOUS_VECTOR, 255
     .set QUANTUM_US, 4000
+    .set WAKE_VECTOR, 0xFC
+    .set APIC_ICR_LO, 0x300
     .set IST_BYTES, 16384
     .set SCHED_BYTES, 16384
     .set ENOSYS, 38
@@ -281,6 +286,60 @@ silica_plat_timer_start:
     pop rbx
     ret
     .size silica_plat_timer_start, . - silica_plat_timer_start
+
+// silica_plat_idle_halt(rdi = nanoseconds to sleep at most; 0: a quantum): for the scheduler, the lock let go
+// and interrupts off. The core's timer period becomes that time (never longer than a quantum), the core halts
+// until an interrupt (its timer, or another core's wake interrupt), and the period is a quantum again.
+// Returns with interrupts off. Clobbers rax, rcx, rdx, r8.
+    .globl silica_plat_idle_halt
+    .type silica_plat_idle_halt, @function
+silica_plat_idle_halt:
+    mov ecx, DWORD PTR [rip + silica_plat_timer_count]
+    mov rax, rdi
+    test rax, rax
+    jz 2f
+    cmp rax, QUANTUM_US * 1000
+    jae 2f
+    imul rax, rcx
+    xor edx, edx
+    mov r8d, QUANTUM_US * 1000
+    div r8
+    test eax, eax
+    jnz 1f
+    mov eax, 1
+1:
+    mov ecx, eax
+2:
+    mov rdx, QWORD PTR [rip + silica_plat_apic]
+    mov DWORD PTR [rdx + APIC_INIT_COUNT], ecx
+    sti
+    hlt
+    cli
+    mov eax, DWORD PTR [rip + silica_plat_timer_count]
+    mov DWORD PTR [rdx + APIC_INIT_COUNT], eax
+    ret
+    .size silica_plat_idle_halt, . - silica_plat_idle_halt
+
+// silica_plat_wake_idle(): when any core is halted, sends every other core the wake interrupt, so a thread
+// just made runnable is taken at once. Called with the lock held. Keeps every register.
+    .globl silica_plat_wake_idle
+    .type silica_plat_wake_idle, @function
+silica_plat_wake_idle:
+    cmp QWORD PTR [rip + silica_plat_idle_cores], 0
+    je 4f
+    push rax
+    mov rax, QWORD PTR [rip + silica_plat_apic]
+3:
+    test DWORD PTR [rax + APIC_ICR_LO], 0x1000
+    jz 31f
+    pause
+    jmp 3b
+31:
+    mov DWORD PTR [rax + APIC_ICR_LO], 0xC0000 | WAKE_VECTOR   // all but this core
+    pop rax
+4:
+    ret
+    .size silica_plat_wake_idle, . - silica_plat_wake_idle
 
 // ---- interrupt handlers -----------------------------------------------------------------------------
 
@@ -845,6 +904,9 @@ silica_plat_apic:
 silica_plat_ticks:
     .quad 0
 silica_plat_timer_count:
+    .quad 0
+    .globl silica_plat_idle_cores
+silica_plat_idle_cores:
     .quad 0
 silica_plat_idtr:
     .word 256 * 16 - 1

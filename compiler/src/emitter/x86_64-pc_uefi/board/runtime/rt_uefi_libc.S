@@ -696,7 +696,7 @@ time:
     ret
     .size time, . - time
 
-// usleep(us): waits on the TSC, giving the core to the other threads meanwhile.
+// usleep(us): sleeps until us microseconds have passed (silica_plat_sleep), its core given to other threads.
     .globl usleep_unlocked
     .type usleep_unlocked, @function
 usleep_unlocked:
@@ -706,8 +706,9 @@ usleep_unlocked:
     imul rbx, rbx, 1000
     add rbx, rax
 37:
-    call silica_plat_yield            // let the other threads run while this one sleeps
-    call silica_plat_lock_pause       // and let other cores into the pack
+    mov rdi, rbx
+    xor esi, esi
+    call silica_plat_sleep
     call silica_plat_now_ns
     cmp rax, rbx
     jb 37b

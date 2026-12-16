@@ -10,8 +10,9 @@
 //   fd 3 ...   pipe ends: in-memory ring buffers of PIPE_BYTES each
 //
 // Nothing blocks without a reason to wake: read on an empty pipe or with no console input answers -1
-// (EAGAIN), and poll waits only as long as it is told to, giving the core to the other threads while it
-// waits (rt_uefi_thread.S). Every function here is wrapped by rt_uefi_lock.S (the pack's lock).
+// (EAGAIN), and poll and select wait only as long as they are told to. While they wait the thread sleeps
+// (silica_plat_sleep, rt_uefi_thread.S): until a pipe is written (silica_plat_fd_event), its timeout, or
+// CONSOLE_CHECK_NS, after which it looks again, since console input raises no interrupt here. Every function here is wrapped by rt_uefi_lock.S (the pack's lock).
 //
 // struct pollfd is { int fd; short events; short revents; }, 8 bytes; POLLIN 1, POLLOUT 4 (to check
 // against glibc's sys/poll.h).
@@ -27,6 +28,7 @@
     .set KIND_PIPE_READ, 3
     .set KIND_PIPE_WRITE, 4
     .set KIND_CONSOLE_ERR, 5
+    .set CONSOLE_CHECK_NS, 10000000
     .set POLLIN, 1
     .set POLLOUT, 4
     .set COM1_DATA, 0x3F8
@@ -161,7 +163,7 @@ write_unlocked:
     xor ebx, ebx
 9:
     cmp rbx, r13
-    jae 13f
+    jae 12f
     mov rcx, QWORD PTR [rax]
     and rcx, PIPE_BYTES - 1
     movzx edx, BYTE PTR [r12 + rbx]
@@ -188,6 +190,9 @@ write_unlocked:
     call silica_plat_err_putc
     inc rbx
     jmp 34b
+12:
+    lea rdi, [rip + silica_plat_fd_event]   // a reader may be sleeping in poll or select
+    call silica_plat_wake_word
 13:
     mov rax, r13
     pop r13
@@ -346,8 +351,20 @@ poll_unlocked:
     cmp rax, rcx
     jae 31f
 32:
-    call silica_plat_yield            // let the other threads run while this one waits
-    call silica_plat_lock_pause       // and let other cores into the pack
+    // sleep until a pipe is written, the timeout (r14 ms after r15) or CONSOLE_CHECK_NS
+    call silica_plat_now_ns
+    lea rdi, [rax + CONSOLE_CHECK_NS]
+    test r14, r14
+    js 33f
+    mov rcx, r14
+    imul rcx, rcx, 1000000
+    add rcx, r15
+    cmp rcx, rdi
+    jae 33f
+    mov rdi, rcx
+33:
+    lea rsi, [rip + silica_plat_fd_event]
+    call silica_plat_sleep
     jmp 27b
 31:
     mov eax, ebx
@@ -461,8 +478,18 @@ select_unlocked:
     jae 49f
     // a zero timeout returns at once
 48:
-    call silica_plat_yield            // let the other threads run while this one waits
-    call silica_plat_lock_pause       // and let other cores into the pack
+    // sleep until a pipe is written, the deadline or CONSOLE_CHECK_NS
+    call silica_plat_now_ns
+    lea rdi, [rax + CONSOLE_CHECK_NS]
+    test r15d, r15d
+    jz 481f
+    mov rcx, QWORD PTR [rsp + 256]
+    cmp rcx, rdi
+    jae 481f
+    mov rdi, rcx
+481:
+    lea rsi, [rip + silica_plat_fd_event]
+    call silica_plat_sleep
     jmp 42b
 49:
     test r13, r13
@@ -498,6 +525,9 @@ silica_plat_fds:
     .quad KIND_CONSOLE_ERR, 0
     .zero (MAX_FDS - 3) * 16
 silica_plat_pipe_count:
+    .quad 0
+// the word poll and select sleep on; its value is never read
+silica_plat_fd_event:
     .quad 0
 
     .bss

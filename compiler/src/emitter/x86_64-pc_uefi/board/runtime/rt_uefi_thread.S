@@ -6,7 +6,7 @@
 // A thread leaves its core in two ways:
 //
 //   - it gives it up (silica_plat_yield, called with the pack's lock held): in futex, in poll or select with
-//     nothing ready, in usleep, when it ends. Its callee-saved registers and RFLAGS go on its own stack and
+//     nothing ready and in usleep (silica_plat_sleep: waiting, until a deadline or a wake), when it ends. Its callee-saved registers and RFLAGS go on its own stack and
 //     its lock depth into its TCB; it resumes with `ret`, holding the lock at that depth again (rt_uefi_lock.S).
 //   - the timer takes it (silica_plat_preempt, from the timer interrupt on the core's IST1): every register,
 //     the interrupt frame and the SSE state go into its TCB, nothing onto its stack; it resumes with `iretq`,
@@ -15,8 +15,9 @@
 // Scheduling (silica_plat_schedule) runs on the core's own scheduler stack with the lock held and interrupts
 // off, so no two cores ever run on one stack. A core takes a thread that is runnable and allowed on it (its
 // affinity mask is 0 or has the core's bit); the thread is then RUNNING there until it leaves. An idle core
-// lets the lock go between looks. Each thread has its own stack, its own thread-local block (IA32_FS_BASE is
-// switched) and its own kernel stack, on which the SYSCALL dispatcher runs (rt_uefi_cpu.S).
+// halts until its nearest deadline or a wake interrupt (rt_uefi_cpu.S). Each thread has its own stack, its
+// own thread-local block (IA32_FS_BASE is switched) and its own kernel stack, on which the SYSCALL
+// dispatcher runs (rt_uefi_cpu.S).
 //
 // A thread control block, TCB_BYTES (1024) each:
 //    0 state       0 free, 1 runnable, 2 waiting in futex, 3 ended, 4 running on a core
@@ -189,9 +190,76 @@ silica_plat_yield:
     cmp QWORD PTR [rax + T_STATE], RUNNING
     jne 6f
     mov QWORD PTR [rax + T_STATE], RUNNABLE
+    call silica_plat_wake_idle
 6:
     jmp silica_plat_schedule
     .size silica_plat_yield, . - silica_plat_yield
+
+// silica_plat_sleep(rdi = deadline in ns since start, 0: none; rsi = a word to be woken through, 0: none),
+// the lock held: the thread waits, its core given up, until the deadline passes or silica_plat_wake_word is
+// called on the word. Every caller passes a deadline or a word, so a sleeper never looks like a deadlock.
+    .globl silica_plat_sleep
+    .type silica_plat_sleep, @function
+silica_plat_sleep:
+    mov rax, QWORD PTR gs:[P_TCB]
+    mov QWORD PTR [rax + T_FUTEX], rsi
+    mov QWORD PTR [rax + T_DEADLINE], rdi
+    mov QWORD PTR [rax + T_WOKEN], 0
+    mov QWORD PTR [rax + T_STATE], WAITING
+    call silica_plat_yield
+    mov rax, QWORD PTR gs:[P_TCB]
+    mov QWORD PTR [rax + T_FUTEX], 0
+    ret
+    .size silica_plat_sleep, . - silica_plat_sleep
+
+// silica_plat_wake_word(rdi = word), the lock held: wakes every thread sleeping on the word, and any halted
+// core (silica_plat_wake_idle) when it woke one. Keeps every register.
+    .globl silica_plat_wake_word
+    .type silica_plat_wake_word, @function
+silica_plat_wake_word:
+    push rax
+    push rcx
+    push rdx
+    push rdi
+    push rsi
+    push r8
+    xor edx, edx                      // how many woken
+    xor ecx, ecx
+    mov rsi, rdi
+1:
+    cmp rcx, QWORD PTR [rip + silica_plat_thread_count]
+    jae 3f
+    mov rdi, rcx
+    push rcx
+    push rdx
+    push rsi
+    call silica_plat_tcb
+    pop rsi
+    pop rdx
+    pop rcx
+    inc rcx
+    cmp QWORD PTR [rax + T_STATE], WAITING
+    jne 1b
+    cmp QWORD PTR [rax + T_FUTEX], rsi
+    jne 1b
+    cmp QWORD PTR [rax + T_WOKEN], 0
+    jne 1b
+    mov QWORD PTR [rax + T_WOKEN], 1
+    inc edx
+    jmp 1b
+3:
+    test edx, edx
+    jz 4f
+    call silica_plat_wake_idle
+4:
+    pop r8
+    pop rsi
+    pop rdi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+    .size silica_plat_wake_word, . - silica_plat_wake_word
 
 // silica_plat_preempt: entered from the timer interrupt on the core's IST1, every register as the
 // interrupted code left it, the interrupt frame at [rsp]: rip, cs, rflags, rsp, ss. Pack code, or a core with
@@ -246,6 +314,7 @@ silica_plat_preempt:
     mov QWORD PTR [rax + T_DEPTH], 0
     mov rsp, QWORD PTR gs:[P_SCHED_TOP]
     mov QWORD PTR [rax + T_STATE], RUNNABLE
+    call silica_plat_wake_idle
     jmp silica_plat_schedule
 8:
     pop rcx
@@ -262,8 +331,8 @@ silica_plat_lock_preempt:
 
 // silica_plat_schedule: on the core's scheduler stack, the lock held, interrupts off: picks the next thread
 // allowed here, round robin from the core's cursor, and resumes it. With none ready the core lets the lock go
-// a moment and looks again; when no thread runs anywhere and every one waits with no deadline, nothing can
-// ever wake one, and the program ends (abort 71).
+// and halts until the nearest deadline or a wake interrupt, then looks again; when no thread runs anywhere
+// and every one waits with no deadline, nothing can ever wake one, and the program ends (abort 71).
     .globl silica_plat_schedule
     .type silica_plat_schedule, @function
 silica_plat_schedule:
@@ -288,9 +357,10 @@ silica_plat_schedule:
     jnz 14f
     jmp 10b
 11:
-    // nothing here: is anything still able to make progress?
+    // nothing here: is anything still able to make progress? r14: the nearest deadline (-1: none)
     xor r15d, r15d
     xor ebx, ebx
+    mov r14, -1
 12:
     cmp rbx, r13
     jae 13f
@@ -303,10 +373,14 @@ silica_plat_schedule:
     je 121f
     cmp rcx, WAITING
     jne 122f
-    cmp QWORD PTR [rax + T_DEADLINE], 0
-    jne 121f
     cmp QWORD PTR [rax + T_WOKEN], 0
-    je 122f
+    jne 121f
+    mov rcx, QWORD PTR [rax + T_DEADLINE]
+    test rcx, rcx
+    jz 122f
+    cmp rcx, r14
+    jae 121f
+    mov r14, rcx
 121:
     mov r15d, 1
 122:
@@ -318,10 +392,22 @@ silica_plat_schedule:
     lea rdi, [rip + .Ldeadlock]
     jmp silica_plat_missing
 131:
+    // halt until the nearest deadline (at most a quantum) or a wake interrupt; counted as halted first, with
+    // the lock held, so a core that makes a thread runnable after this look sends the interrupt (one sent
+    // before the sti below waits pending and ends the hlt at once)
+    lock inc QWORD PTR [rip + silica_plat_idle_cores]
     call silica_plat_lock_release_all
-    pause
-    pause
-    pause
+    xor edi, edi
+    cmp r14, -1
+    je 132f
+    call silica_plat_now_ns
+    mov rdi, r14
+    sub rdi, rax
+    jbe 133f
+132:
+    call silica_plat_idle_halt
+133:
+    lock dec QWORD PTR [rip + silica_plat_idle_cores]
     mov edi, 1
     call silica_plat_lock_take_depth
     jmp 9b
@@ -544,6 +630,7 @@ pthread_create_unlocked:
     jbe 20f
     mov QWORD PTR [rip + silica_plat_thread_count], rax
 20:
+    call silica_plat_wake_idle
     add rsp, 16
     xor eax, eax
     jmp 32f
@@ -688,6 +775,10 @@ silica_plat_futex:
     inc r13d
     jmp 29b
 30:
+    test r13d, r13d
+    jz 301f
+    call silica_plat_wake_idle
+301:
     mov eax, r13d
 31:
     pop r13

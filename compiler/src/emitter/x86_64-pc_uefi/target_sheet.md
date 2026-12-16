@@ -77,7 +77,7 @@ How to read the source column (design §11.3, facts from vendor sources, never f
 | TSC rate | constant and non-stop on the first machine | checked: nix `/proc/cpuinfo` flags `constant_tsc`, `nonstop_tsc` |
 | Calibration | against `BootServices->Stall` before leaving boot services (decision D-Q4); the HPET or the ACPI PM timer later, if Stall proves too coarse | to check: UEFI 2.10 §7.5 (`Stall`) |
 | Timers (`send_after`) | the raw targets' deadline list, fired from each scheduler loop, as `rt_actors.S` does on the boards; no timer interrupt at first | checked: `ESP32-S3_raw/board/runtime/rt_actors.S` (the timer fire loop) |
-| Later | the local APIC timer (TSC-deadline mode if offered) for idle sleep | to check: Intel SDM vol. 3A §11.5.4 |
+| Idle | an idle core halts (`sti; hlt`) with its local APIC timer shortened to the nearest timed wait (at most a quantum); a core that makes a thread runnable sends halted cores the wake interrupt (vector 0xFC). `poll`, `select` and `usleep` sleep until a pipe is written, their timeout, or 10 ms (console input raises no interrupt). An idle program costs about 4% of one host core, down from 200% | built: `board/runtime/rt_uefi_thread.S`, `rt_uefi_cpu.S`, `rt_uefi_fd.S`, `rt_uefi_libc.S` (2026-12-16) |
 
 ## Console
 
