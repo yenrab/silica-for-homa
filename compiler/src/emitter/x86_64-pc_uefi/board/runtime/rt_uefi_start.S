@@ -84,6 +84,7 @@ efi_main:
     call silica_plat_tls_init
     call silica_plat_threads_init
     call silica_plat_run_init_array
+    call silica_plat_irq_start                       // the device interrupt delivery thread (rt_uefi_device.S)
     xor edi, edi
     call silica_plat_timer_start
     call silica_plat_smp_start

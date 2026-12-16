@@ -106,6 +106,7 @@ How to read the source column (design §11.3, facts from vendor sources, never f
 | First device | `virtio-net` (modern, PCI), for the Homa extension's frame-device contract (`homa_nic`); its driver is Silica code in the extension, not in this pack | to check: virtio 1.2 spec §4.1 (PCI transport) and §5.1 (network device) |
 | Hosted or raw | raw: a UEFI application with no operating system, so its emitter compiles `map_device`, `peek` and `poke`. Linux x86-64 is hosted and refuses them (E2220) | device spec §10 |
 | Windows | each PCIe function's 4 KiB configuration space, each memory BAR, the descriptor page at 0x7000 (shared, read by any actor) and a 2 MiB DMA area mapped uncached | built: `board/runtime/rt_uefi_device.S` (slot 12) |
+| Interrupts | MSI-X, vector 0x40 + i for the descriptor's function i (descriptor v3: vector base at 40, MSI address at 44 and 48). The handler acknowledges, marks the function pending and wakes a delivery thread, which casts the atom `:irq` to the actor owning the function's configuration-space window (device spec §9). The owner is read and held inside a lock that `silica_plat_actor_ended` also takes, so a driver ending meanwhile is never cast to after its control block goes | built: `board/runtime/rt_uefi_cpu.S`, `rt_uefi_thread.S`, `rt_uefi_device.S` (2026-12-16); SOMA's `device_virtio_net` uses it |
 | Vendor file to generate from | none: a PC describes itself through ACPI and PCI at start (design §11.3) | design §11.3 |
 
 ## Emulator

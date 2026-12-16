@@ -261,6 +261,45 @@ silica_plat_wake_word:
     ret
     .size silica_plat_wake_word, . - silica_plat_wake_word
 
+// The device interrupt delivery thread (rt_uefi_device.S) sleeps here. silica_plat_irq_pending has bit i
+// set for each PCI function whose interrupt has come and not been delivered.
+//
+// silica_plat_irq_wait(), the lock held: returns at once when a bit is pending, otherwise sleeps until
+// silica_plat_irq_kick. The thread is marked not woken before the bits are looked at, and the interrupt
+// handler sets the bit before it wakes the thread, so an interrupt between the look and the sleep only
+// makes the sleep end at once.
+    .globl silica_plat_irq_wait
+    .type silica_plat_irq_wait, @function
+silica_plat_irq_wait:
+    mov rax, QWORD PTR gs:[P_TCB]
+    mov QWORD PTR [rip + silica_plat_irq_tcb], rax
+    mov QWORD PTR [rax + T_DEADLINE], 0
+    mov QWORD PTR [rax + T_WOKEN], 0
+    mfence
+    cmp QWORD PTR [rip + silica_plat_irq_pending], 0
+    jne 1f
+    mov QWORD PTR [rax + T_STATE], WAITING
+    call silica_plat_yield
+1:
+    ret
+    .size silica_plat_irq_wait, . - silica_plat_irq_wait
+
+// silica_plat_irq_kick(): from a device interrupt (any lock may be held): wakes the delivery thread, and any
+// halted core. Keeps every register.
+    .globl silica_plat_irq_kick
+    .type silica_plat_irq_kick, @function
+silica_plat_irq_kick:
+    push rax
+    mov rax, QWORD PTR [rip + silica_plat_irq_tcb]
+    test rax, rax
+    jz 1f
+    mov QWORD PTR [rax + T_WOKEN], 1
+    call silica_plat_wake_idle
+1:
+    pop rax
+    ret
+    .size silica_plat_irq_kick, . - silica_plat_irq_kick
+
 // silica_plat_preempt: entered from the timer interrupt on the core's IST1, every register as the
 // interrupted code left it, the interrupt frame at [rsp]: rip, cs, rflags, rsp, ss. Pack code, or a core with
 // no thread, simply goes on; otherwise the thread's whole state goes into its TCB and a thread is scheduled.
@@ -836,5 +875,14 @@ silica_plat_ncpu:
     .p2align 12
 silica_plat_threads:
     .zero MAX_THREADS << TCB_SHIFT
+
+    .data
+    .p2align 3
+    .globl silica_plat_irq_pending
+silica_plat_irq_pending:
+    .quad 0
+    .globl silica_plat_irq_tcb
+silica_plat_irq_tcb:
+    .quad 0
 
     .section .note.GNU-stack, "", @progbits

@@ -14,6 +14,10 @@
 //     acknowledged and ignored.
 //   - Each core's local APIC timer, periodic, QUANTUM_US a period, calibrated once against the TSC on the
 //     bootstrap core; its interrupt preempts the running thread (rt_uefi_thread.S). The legacy PIC is masked.
+//   - Device interrupts: vectors DEVICE_VECTOR_BASE + i (i < DEVICE_VECTORS), one per PCI function of the
+//     device descriptor (rt_uefi_device.S), each an MSI-X message its driver programs. The handler only
+//     acknowledges the interrupt, marks function i pending and wakes the delivery thread, which casts :irq
+//     to the actor that owns the function (device spec §9).
 //   - An idle core halts (silica_plat_idle_halt): its timer is shortened to the nearest timed wait, never
 //     longer than a quantum, and any core that makes a thread runnable while a core is halted sends the
 //     others the wake interrupt (vector WAKE_VECTOR, acknowledged and ignored; silica_plat_wake_idle).
@@ -50,6 +54,8 @@
     .set SPURIOUS_VECTOR, 255
     .set QUANTUM_US, 4000
     .set WAKE_VECTOR, 0xFC
+    .set DEVICE_VECTOR_BASE, 0x40                     // function i of the device descriptor: vector 0x40 + i
+    .set DEVICE_VECTORS, 63
     .set APIC_ICR_LO, 0x300
     .set IST_BYTES, 16384
     .set SCHED_BYTES, 16384
@@ -200,6 +206,13 @@ silica_plat_idt_build:
     jne 42f
     lea rax, [rip + silica_plat_isr_flush]
 42:
+    cmp ecx, DEVICE_VECTOR_BASE
+    jb 43f
+    cmp ecx, DEVICE_VECTOR_BASE + DEVICE_VECTORS
+    jae 43f
+    lea rax, [rip + silica_plat_dev_stubs]
+    mov rax, QWORD PTR [rax + rcx * 8 - DEVICE_VECTOR_BASE * 8]
+43:
     cmp ecx, SPURIOUS_VECTOR
     jne 5f
     lea rax, [rip + silica_plat_isr_spurious]
@@ -353,6 +366,273 @@ silica_plat_isr_timer:
     pop rax
     jmp silica_plat_preempt
     .size silica_plat_isr_timer, . - silica_plat_isr_timer
+
+// Device interrupts (vector DEVICE_VECTOR_BASE + i, rax = i): acknowledged, function i marked pending
+// (silica_plat_irq_pending), the delivery thread woken (silica_plat_irq_kick). Nothing else happens here:
+// the interrupted code may hold any lock, so no runtime code runs (device spec §9).
+silica_plat_isr_dev_0:
+    push rax
+    mov eax, 0
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_1:
+    push rax
+    mov eax, 1
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_2:
+    push rax
+    mov eax, 2
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_3:
+    push rax
+    mov eax, 3
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_4:
+    push rax
+    mov eax, 4
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_5:
+    push rax
+    mov eax, 5
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_6:
+    push rax
+    mov eax, 6
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_7:
+    push rax
+    mov eax, 7
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_8:
+    push rax
+    mov eax, 8
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_9:
+    push rax
+    mov eax, 9
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_10:
+    push rax
+    mov eax, 10
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_11:
+    push rax
+    mov eax, 11
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_12:
+    push rax
+    mov eax, 12
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_13:
+    push rax
+    mov eax, 13
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_14:
+    push rax
+    mov eax, 14
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_15:
+    push rax
+    mov eax, 15
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_16:
+    push rax
+    mov eax, 16
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_17:
+    push rax
+    mov eax, 17
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_18:
+    push rax
+    mov eax, 18
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_19:
+    push rax
+    mov eax, 19
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_20:
+    push rax
+    mov eax, 20
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_21:
+    push rax
+    mov eax, 21
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_22:
+    push rax
+    mov eax, 22
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_23:
+    push rax
+    mov eax, 23
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_24:
+    push rax
+    mov eax, 24
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_25:
+    push rax
+    mov eax, 25
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_26:
+    push rax
+    mov eax, 26
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_27:
+    push rax
+    mov eax, 27
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_28:
+    push rax
+    mov eax, 28
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_29:
+    push rax
+    mov eax, 29
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_30:
+    push rax
+    mov eax, 30
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_31:
+    push rax
+    mov eax, 31
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_32:
+    push rax
+    mov eax, 32
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_33:
+    push rax
+    mov eax, 33
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_34:
+    push rax
+    mov eax, 34
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_35:
+    push rax
+    mov eax, 35
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_36:
+    push rax
+    mov eax, 36
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_37:
+    push rax
+    mov eax, 37
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_38:
+    push rax
+    mov eax, 38
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_39:
+    push rax
+    mov eax, 39
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_40:
+    push rax
+    mov eax, 40
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_41:
+    push rax
+    mov eax, 41
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_42:
+    push rax
+    mov eax, 42
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_43:
+    push rax
+    mov eax, 43
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_44:
+    push rax
+    mov eax, 44
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_45:
+    push rax
+    mov eax, 45
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_46:
+    push rax
+    mov eax, 46
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_47:
+    push rax
+    mov eax, 47
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_48:
+    push rax
+    mov eax, 48
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_49:
+    push rax
+    mov eax, 49
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_50:
+    push rax
+    mov eax, 50
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_51:
+    push rax
+    mov eax, 51
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_52:
+    push rax
+    mov eax, 52
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_53:
+    push rax
+    mov eax, 53
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_54:
+    push rax
+    mov eax, 54
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_55:
+    push rax
+    mov eax, 55
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_56:
+    push rax
+    mov eax, 56
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_57:
+    push rax
+    mov eax, 57
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_58:
+    push rax
+    mov eax, 58
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_59:
+    push rax
+    mov eax, 59
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_60:
+    push rax
+    mov eax, 60
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_61:
+    push rax
+    mov eax, 61
+    jmp silica_plat_isr_device
+silica_plat_isr_dev_62:
+    push rax
+    mov eax, 62
+    jmp silica_plat_isr_device
+    .type silica_plat_isr_device, @function
+silica_plat_isr_device:
+    push rcx
+    mov rcx, QWORD PTR [rip + silica_plat_apic]
+    mov DWORD PTR [rcx + APIC_EOI], 0
+    lock bts QWORD PTR [rip + silica_plat_irq_pending], rax
+    call silica_plat_irq_kick
+    pop rcx
+    pop rax
+    iretq
+    .size silica_plat_isr_device, . - silica_plat_isr_device
 
     .type silica_plat_isr_other, @function
 silica_plat_isr_other:
@@ -897,6 +1177,70 @@ silica_plat_fault_stubs:
     .irp v, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     .quad silica_plat_fault_\v
     .endr
+silica_plat_dev_stubs:
+    .quad silica_plat_isr_dev_0
+    .quad silica_plat_isr_dev_1
+    .quad silica_plat_isr_dev_2
+    .quad silica_plat_isr_dev_3
+    .quad silica_plat_isr_dev_4
+    .quad silica_plat_isr_dev_5
+    .quad silica_plat_isr_dev_6
+    .quad silica_plat_isr_dev_7
+    .quad silica_plat_isr_dev_8
+    .quad silica_plat_isr_dev_9
+    .quad silica_plat_isr_dev_10
+    .quad silica_plat_isr_dev_11
+    .quad silica_plat_isr_dev_12
+    .quad silica_plat_isr_dev_13
+    .quad silica_plat_isr_dev_14
+    .quad silica_plat_isr_dev_15
+    .quad silica_plat_isr_dev_16
+    .quad silica_plat_isr_dev_17
+    .quad silica_plat_isr_dev_18
+    .quad silica_plat_isr_dev_19
+    .quad silica_plat_isr_dev_20
+    .quad silica_plat_isr_dev_21
+    .quad silica_plat_isr_dev_22
+    .quad silica_plat_isr_dev_23
+    .quad silica_plat_isr_dev_24
+    .quad silica_plat_isr_dev_25
+    .quad silica_plat_isr_dev_26
+    .quad silica_plat_isr_dev_27
+    .quad silica_plat_isr_dev_28
+    .quad silica_plat_isr_dev_29
+    .quad silica_plat_isr_dev_30
+    .quad silica_plat_isr_dev_31
+    .quad silica_plat_isr_dev_32
+    .quad silica_plat_isr_dev_33
+    .quad silica_plat_isr_dev_34
+    .quad silica_plat_isr_dev_35
+    .quad silica_plat_isr_dev_36
+    .quad silica_plat_isr_dev_37
+    .quad silica_plat_isr_dev_38
+    .quad silica_plat_isr_dev_39
+    .quad silica_plat_isr_dev_40
+    .quad silica_plat_isr_dev_41
+    .quad silica_plat_isr_dev_42
+    .quad silica_plat_isr_dev_43
+    .quad silica_plat_isr_dev_44
+    .quad silica_plat_isr_dev_45
+    .quad silica_plat_isr_dev_46
+    .quad silica_plat_isr_dev_47
+    .quad silica_plat_isr_dev_48
+    .quad silica_plat_isr_dev_49
+    .quad silica_plat_isr_dev_50
+    .quad silica_plat_isr_dev_51
+    .quad silica_plat_isr_dev_52
+    .quad silica_plat_isr_dev_53
+    .quad silica_plat_isr_dev_54
+    .quad silica_plat_isr_dev_55
+    .quad silica_plat_isr_dev_56
+    .quad silica_plat_isr_dev_57
+    .quad silica_plat_isr_dev_58
+    .quad silica_plat_isr_dev_59
+    .quad silica_plat_isr_dev_60
+    .quad silica_plat_isr_dev_61
+    .quad silica_plat_isr_dev_62
     .globl silica_plat_apic
 silica_plat_apic:
     .quad 0

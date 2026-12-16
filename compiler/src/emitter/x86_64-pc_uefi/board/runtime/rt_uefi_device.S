@@ -12,11 +12,15 @@
 //   - the descriptor page, at DESC (a window too), that Silica code reads with peek to find its device.
 //
 // The descriptor page (every field a uint32, little-endian, for 32-bit peek):
-//     0 magic "SDEV" (0x56454453)       4 version (2)
+//     0 magic "SDEV" (0x56454453)       4 version (3)
 //     8 ECAM base, low 32 bits         12 ECAM base, high 32 bits (0 and 0: no MCFG)
 //    16 first bus                       20 last bus
 //    24 functions recorded (at most MAX_FN)
 //    28 DMA area base, low 32 bits     32 DMA area base, high 32 bits      36 DMA area size (0: none)
+//    40 the interrupt vector of function 0; function i's is this + i
+//    44 MSI address, low 32 bits (0xFEE00000 | the bootstrap core's APIC id << 12)
+//    48 MSI address, high 32 bits (0)
+//       A driver programs an MSI-X table entry with that address and its function's vector as the data.
 //    64 + 64 * i: function i:
 //         0 bus << 8 | device << 3 | function     4 vendor id | device id << 16
 //         8 class register (revision | prog-if << 8 | subclass << 16 | class << 24)
@@ -39,6 +43,14 @@
 // The PCIe configuration space is one window per function found (4 KiB each), so two drivers own their own
 // functions; the DMA area is one window, owned by the first driver that maps it.
 //
+// Interrupts (device spec §9): function i's MSI-X messages raise vector [DESC + 40] + i
+// (rt_uefi_cpu.S), whose handler marks function i pending. The delivery thread (silica_plat_irq_thread)
+// casts the atom :irq to the actor that owns function i's configuration-space window, which is its driver,
+// once per wake-up however many interrupts came. A program without the atom :irq gets nothing delivered.
+// The owner is read and held (one more holder of its control block, as silica_rt_acb_hold does) inside
+// irq_lock, which silica_plat_actor_ended also takes, so a driver that ends meanwhile is either held until
+// the cast is done (which then answers that it has ended) or already gone from the window.
+//
 // Facts (PCI Firmware spec 3.3 §4.1.2 MCFG: allocations from offset 44, 16 bytes each { base u64, segment
 // u16 @8, first bus u8 @10, last bus u8 @11 }; PCI Local Bus 3.0 §6.1, §6.2.5: vendor @0 (0xFFFF absent),
 // command @4 (bit 1 memory space), class @8, header type @0x0E (bit 7 multi-function), BARs @0x10..0x24,
@@ -52,6 +64,11 @@
     .set MAX_FN, 63                                   // 64 + 64 * 63 = 4096 bytes
     .set MAX_WINDOWS, 2 + MAX_FN * 7
     .set DMA_SIZE, 0x200000
+    .set DEVICE_VECTOR_BASE, 0x40                     // as rt_uefi_cpu.S
+    .set MSR_APIC_BASE, 0x1B
+    .set APIC_ID, 0x20
+    .set ACB_HOLDS, 392                               // the runtime's holder count (silica_rt_acb_hold)
+    .set P_TCB, 24
 
     .section .text.silica_plat, "ax", @progbits
 
@@ -95,7 +112,19 @@ silica_plat_devices_init:
     mov ecx, DESC_SIZE / 8
     rep stosq
     mov DWORD PTR [DESC], 0x56454453
-    mov DWORD PTR [DESC + 4], 2
+    mov DWORD PTR [DESC + 4], 3
+    mov DWORD PTR [DESC + 40], DEVICE_VECTOR_BASE
+    mov ecx, MSR_APIC_BASE
+    rdmsr
+    and eax, 0xFFFFF000
+    shl rdx, 32
+    or rax, rdx
+    mov eax, DWORD PTR [rax + APIC_ID]
+    shr eax, 24                                       // the bootstrap core's APIC id
+    shl eax, 12
+    or eax, 0xFEE00000
+    mov DWORD PTR [DESC + 44], eax
+    mov DWORD PTR [DESC + 48], 0
     mov edi, DESC
     mov esi, DESC_SIZE
     mov edx, 1                                        // shared: every driver reads it
@@ -204,6 +233,9 @@ record_function:
     cmp eax, MAX_FN
     jae 9f
     inc DWORD PTR [DESC + 24]
+    mov rcx, QWORD PTR [rip + window_count]           // its configuration space's window, added below
+    lea rdx, [rip + fn_window]
+    mov QWORD PTR [rdx + rax * 8], rcx
     shl eax, 6
     lea r15, [rax + DESC + ROWS]                      // its row
     mov eax, DWORD PTR [DESC + 16]
@@ -399,6 +431,7 @@ silica_plat_actor_ended:
     push rcx
     push rdx
     push r8
+    call irq_lock_take
     xor r8d, r8d
     lea rcx, [rip + windows]
     mov rdx, QWORD PTR [rip + window_count]
@@ -412,12 +445,132 @@ silica_plat_actor_ended:
     add rcx, 32
     jmp 1b
 3:
+    mov QWORD PTR [rip + irq_lock], 0
     pop r8
     pop rdx
     pop rcx
     pop rax
     ret
     .size silica_plat_actor_ended, . - silica_plat_actor_ended
+
+// irq_lock_take: spins until irq_lock is this caller's (pack code, so never preempted while it holds it);
+// released by storing 0. Changes only the flags.
+    .type irq_lock_take, @function
+irq_lock_take:
+1:
+    lock bts QWORD PTR [rip + irq_lock], 0
+    jnc 2f
+    pause
+    jmp 1b
+2:
+    ret
+    .size irq_lock_take, . - irq_lock_take
+
+// silica_plat_irq_owner_hold(edi = function index) -> rax: the ACB that owns the function's configuration-
+// space window, with one more holder (the caller lets it go with silica_rt_acb_release), or 0 for none.
+    .globl silica_plat_irq_owner_hold
+    .type silica_plat_irq_owner_hold, @function
+silica_plat_irq_owner_hold:
+    xor eax, eax
+    cmp edi, MAX_FN
+    jae 2f
+    mov edx, edi
+    lea rcx, [rip + fn_window]
+    mov rcx, QWORD PTR [rcx + rdx * 8]
+    cmp rcx, QWORD PTR [rip + window_count]
+    jae 2f
+    shl rcx, 5
+    lea rdx, [rip + windows]
+    add rcx, rdx
+    call irq_lock_take
+    mov rax, QWORD PTR [rcx + W_OWNER]
+    test rax, rax
+    jz 1f
+    lock add QWORD PTR [rax + ACB_HOLDS], 1
+1:
+    mov QWORD PTR [rip + irq_lock], 0
+2:
+    ret
+    .size silica_plat_irq_owner_hold, . - silica_plat_irq_owner_hold
+
+// silica_plat_irq_start(): creates the delivery thread (from efi_main, after the thread layer).
+    .globl silica_plat_irq_start
+    .type silica_plat_irq_start, @function
+silica_plat_irq_start:
+    sub rsp, 24
+    lea rdi, [rsp + 8]                                // its pthread_t, not kept
+    xor esi, esi
+    lea rdx, [rip + silica_plat_irq_thread]
+    xor ecx, ecx
+    call pthread_create
+    add rsp, 24
+    ret
+    .size silica_plat_irq_start, . - silica_plat_irq_start
+
+// silica_plat_irq_thread: the delivery thread. Sleeps until a device interrupt is pending, takes every
+// pending bit, and for each function casts :irq to its owner (the runtime's cast, outside the pack's lock).
+    .type silica_plat_irq_thread, @function
+silica_plat_irq_thread:
+    sub rsp, 8
+1:
+    call silica_plat_lock
+    call silica_plat_irq_wait
+    xor ebx, ebx
+    xchg rbx, QWORD PTR [rip + silica_plat_irq_pending]
+    call silica_plat_lock_release_all
+2:
+    test rbx, rbx
+    jz 1b
+    bsf rcx, rbx
+    btr rbx, rcx
+    mov edi, ecx
+    call silica_plat_irq_owner_hold
+    test rax, rax
+    jz 2b
+    mov r12, rax
+    call irq_atom
+    cmp rax, -1
+    je 3f
+    mov rdi, r12
+    mov rsi, rax
+    xor edx, edx
+    call silica_rt_actor_cast_flagged
+3:
+    mov rdi, r12
+    call silica_rt_acb_release
+    jmp 2b
+    .size silica_plat_irq_thread, . - silica_plat_irq_thread
+
+// irq_atom -> rax: the index of the atom :irq in the runtime's atom table (silica_rt_atom_names), or -1
+// when the program has none; looked up once.
+    .type irq_atom, @function
+irq_atom:
+    mov rax, QWORD PTR [rip + irq_atom_index]
+    cmp rax, -2
+    jne 9f
+    xor ecx, ecx
+    lea r8, [rip + silica_rt_atom_names]
+1:
+    cmp rcx, QWORD PTR [rip + silica_rt_atom_name_count]
+    jae 8f
+    mov rdx, QWORD PTR [r8 + rcx * 8]
+    cmp DWORD PTR [rdx], 0x7172693A                   // ":irq"
+    jne 2f
+    cmp BYTE PTR [rdx + 4], 0
+    je 7f
+2:
+    inc rcx
+    jmp 1b
+7:
+    mov rax, rcx
+    jmp 81f
+8:
+    mov rax, -1
+81:
+    mov QWORD PTR [rip + irq_atom_index], rax
+9:
+    ret
+    .size irq_atom, . - irq_atom
 
 // err_puts(rdi): a string on standard error (COM2).
     .type err_puts, @function
@@ -442,8 +595,17 @@ err_puts:
 .Lheld:
     .asciz "[silica] abort: device window held by another actor\n"
 
+    .data
+    .p2align 3
+irq_atom_index:
+    .quad -2                                          // -2: not looked up yet
+irq_lock:
+    .quad 0
+
     .bss
     .p2align 3
+fn_window:
+    .zero 8 * MAX_FN
 window_count:
     .zero 8
 windows:
