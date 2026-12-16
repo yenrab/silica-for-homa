@@ -1,3 +1,15 @@
+> [!WARNING]
+> # THIS FORK CONTAINS CHANGES MADE TO SUPPORT THE SOMA WORK
+>
+> **This is [yenrab/silica-for-homa](https://github.com/yenrab/silica-for-homa), a fork of Silica changed to support
+> [SOMA](https://github.com/yenrab/SOMA): Homa written in Silica and run raw (with no operating system) on x86-64.**
+> It is not the official Silica repository.
+>
+> The SOMA changes are on the branch
+> [`x86_64-pc_uefi-target-sheet`](https://github.com/yenrab/silica-for-homa/tree/x86_64-pc_uefi-target-sheet):
+> the raw x86-64 target `x86_64-pc_uefi` (a UEFI application run in QEMU/KVM), the `:device` supervisor child
+> flavor, and device interrupts delivered to device actors.
+
 ![Silica](./silica_icon_small.png)
 
 # Silica
