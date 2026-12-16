@@ -357,10 +357,12 @@ The board pack names IRQ → worker. Two workers must not share one IRQ.
 
 The rules in §3–§6 and §11 are checked by the shared compiler, so a program is accepted or rejected for the same language reasons on every port. Whether a target can actually reach a device is decided by that port's emitter:
 
-- An OS-hosted emitter (Apple Silicon, Linux AArch64, and later hosted ports) rejects every `map_device`, `peek`, and `poke` with a compile-time error naming the module, the enclosing function, and the prim. The error goes through the compiler's diagnostics like any other compile error; it is not an assembler `.error` line, and the emitter must not fall through to a catch-all that emits nothing for the prim.
+- An OS-hosted emitter (Apple Silicon macOS, Linux AArch64, Linux x86-64, and later hosted ports) rejects every `map_device`, `peek`, and `poke` with a compile-time error naming the module, the enclosing function, and the prim. The error goes through the compiler's diagnostics like any other compile error; it is not an assembler `.error` line, and the emitter must not fall through to a catch-all that emits nothing for the prim.
 - The rejection applies wherever a poke prim appears, including in a function nothing calls. A program that runs on both kinds of target keeps its device code in `device_*` modules that the hosted build does not depend on.
 - `spawn_device`, `cast_device`, and the other device-worker intrinsics are not rejected. Without `map_device` a device worker on a hosted target has no window to reach.
 - `malloc` is not a device window. A hosted port that maps a real device through its OS (for example `/dev/mem` or UIO on Linux) may later implement the prims in its own emitter, with no change to the shared compiler.
+
+**x86-64: raw and hosted.** x86_64-pc_uefi is a raw target: a UEFI application with no operating system, on a PC or in a virtual machine. Its emitter compiles `map_device`, `peek`, and `poke`. Linux x86-64 is hosted, and its emitter refuses them. Hosted or raw decides this, not the architecture. On x86_64-pc_uefi the windows are the PCIe functions' configuration spaces and memory BARs found at start-up, the device descriptor page and the DMA area (that target's sheet, Devices section). Each window except the shared descriptor page belongs to the first actor that maps it, and is released when that actor ends (§8).
 
 Hosted `device_io` print does not use this specification.
 

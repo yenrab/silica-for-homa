@@ -101,9 +101,11 @@ How to read the source column (design §11.3, facts from vendor sources, never f
 | Item | Value | Source |
 | --- | --- | --- |
 | Discovery | PCIe configuration through ECAM, its base in the ACPI MCFG table; device windows are the BARs found at start (design §9: windows found at run time) | to check: ACPI 6.5 (MCFG is defined by the PCI Firmware spec 3.3 §4.1.2) |
-| `map_device` check | at run time against the discovered windows, as `rt_device.S` already does for computed bases on the ESP32-S3 | checked: design §9 and `ESP32-S3_raw/board/runtime/rt_device.S` |
-| Access widths | 32-bit, as on the boards; 8/16/64 later if a device needs them | the boards' `window_allows_width` |
+| `map_device` check | at run time against the discovered windows (`silica_rt_map_device_check`): the range must lie in one window; a window other than the shared descriptor page belongs to the first actor that maps it, another actor's map ends the program (status 71), and the owner's windows are released when it ends, so a restarted `:device` child can map them again | built: `board/runtime/rt_uefi_device.S`; fork `b121893c79` |
+| Access widths | `Register8` to `Register64` (`peek`/`poke` are single loads and stores) | built: `terms/prims/prims_device.silica` (slot 12) |
 | First device | `virtio-net` (modern, PCI), for the Homa extension's frame-device contract (`homa_nic`); its driver is Silica code in the extension, not in this pack | to check: virtio 1.2 spec §4.1 (PCI transport) and §5.1 (network device) |
+| Hosted or raw | raw: a UEFI application with no operating system, so its emitter compiles `map_device`, `peek` and `poke`. Linux x86-64 is hosted and refuses them (E2220) | device spec §10 |
+| Windows | each PCIe function's 4 KiB configuration space, each memory BAR, the descriptor page at 0x7000 (shared, read by any actor) and a 2 MiB DMA area mapped uncached | built: `board/runtime/rt_uefi_device.S` (slot 12) |
 | Vendor file to generate from | none: a PC describes itself through ACPI and PCI at start (design §11.3) | design §11.3 |
 
 ## Emulator
