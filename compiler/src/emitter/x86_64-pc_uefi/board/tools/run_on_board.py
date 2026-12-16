@@ -11,11 +11,11 @@ the harness drives this target as it drives a board. There is no physical board:
 through QEMU's q35 machine with OVMF, as board/tools/run_in_qemu.sh boots it. The "port" is that virtual
 machine; --port and --expect-mac are accepted and ignored.
 
-The run: the image boots as EFI/BOOT/BOOTX64.EFI from a virtual FAT disk. COM1 is the program's standard output
-and console input (QEMU's standard input and output), COM2 its standard error (a file). The program's output is
-the COM1 text between \\x02SILICA:START\\x03 and \\x02SILICA:EXIT:<n>\\x03, then its COM2 text after the start
-marker, then n on a line of its own: the board runners' output with standard error kept, as the host harness
-captures both streams. --send writes TEXT (escapes \\n, \\r, \\t) to COM1 --send-delay seconds after the start
+The run: the image boots as EFI/BOOT/BOOTX64.EFI from a virtual FAT disk. COM1 (the program's standard output
+and console input) and COM2 (its standard error) share one QEMU console, multiplexed onto this runner's pipes, so
+their bytes come in the order the program wrote them, as a board's single console and a host's 2>&1 give them.
+The program's output is that console from the start marker \\x02SILICA:START\\x03 (written on both ports; the
+second is dropped) to the exit marker \\x02SILICA:EXIT:<n>\\x03, then n on a line of its own. --send writes TEXT (escapes \\n, \\r, \\t) to COM1 --send-delay seconds after the start
 marker, or, with --send-marker, after the marker has been printed --send-marker-count times and then 1.5 s of
 quiet, as the board runners do.
 
@@ -43,6 +43,7 @@ EXIT_OK, EXIT_USAGE, EXIT_TIMEOUT, EXIT_BOARD = 0, 2, 3, 4
 OVMF_CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
 QUIET_AFTER_MARKER = 1.5
+MUX_TO_COM1 = b"\x01c"
 
 
 class Unavailable(Exception):
@@ -78,11 +79,13 @@ def run(image, timeout, send=None, send_delay=1.0, send_marker=None, send_count=
         os.makedirs(boot)
         shutil.copy(image, os.path.join(boot, "BOOTX64.EFI"))
         shutil.copy(OVMF_VARS, os.path.join(work, "vars.fd"))
-        err_file = os.path.join(work, "stderr")
         a = accel()
+        # One console for both ports: QEMU's multiplexer passes the guest's bytes on in the order the guest
+        # writes them, whichever port each goes to.
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", a, "-cpu", "host" if a == "kvm" else "max",
                "-m", "512", "-smp", os.environ.get("QEMU_SMP", "2"), "-display", "none",
-               "-serial", "stdio", "-serial", "file:" + err_file, "-monitor", "none", "-net", "none", "-no-reboot",
+               "-chardev", "stdio,id=con,mux=on,signal=off", "-serial", "chardev:con", "-serial", "chardev:con",
+               "-monitor", "none", "-net", "none", "-no-reboot",
                "-drive", "if=pflash,format=raw,readonly=on,file=" + OVMF_CODE,
                "-drive", "if=pflash,format=raw,file=" + os.path.join(work, "vars.fd"),
                "-drive", "format=raw,file=fat:rw:" + os.path.join(work, "esp"),
@@ -113,7 +116,9 @@ def run(image, timeout, send=None, send_delay=1.0, send_marker=None, send_count=
                     else:
                         due = time.time() - started_at >= send_delay
                     if due:
-                        p.stdin.write(send)
+                        # The multiplexer gives input to the port that has the focus, the last one attached
+                        # (COM2); Ctrl-A c moves it on, to COM1, the console input the program reads.
+                        p.stdin.write(MUX_TO_COM1 + send)
                         p.stdin.flush()
                         sent = True
                 if EXIT_RE.search(console) or p.poll() is not None:
@@ -141,13 +146,8 @@ def run(image, timeout, send=None, send_delay=1.0, send_marker=None, send_count=
         m = EXIT_RE.search(console, s)
         if not m:
             return None, None, console
-        out = console[s + len(START):m.start()]
-        err = b""
-        if os.path.exists(err_file):
-            raw = open(err_file, "rb").read()
-            e = raw.find(START)
-            err = raw[e + len(START):] if e >= 0 else b""
-        return (out + err).replace(b"\r", b""), m.group(1).decode(), console
+        out = console[s + len(START):m.start()].replace(START, b"")   # COM2's own start marker
+        return out.replace(b"\r", b""), m.group(1).decode(), console
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -556,17 +556,59 @@ getenv:
     ret
     .size getenv, . - getenv
 
+// atexit(fn): fn is called by exit, the last registered first, as the C library does. The runtime registers
+// silica_rt_report_drain_at_exit there, which waits for the FailureReporter's reports in flight and writes the
+// ones still pending, so a program that ends on a failure still prints its report. At most ATEXIT_MAX: -1 after.
+    .set ATEXIT_MAX, 32
     .globl atexit
     .type atexit, @function
 atexit:
+    mov eax, 1
+    lock xadd QWORD PTR [rip + atexit_count], rax
+    cmp rax, ATEXIT_MAX
+    jae 1f
+    lea rcx, [rip + atexit_fns]
+    mov QWORD PTR [rcx + rax * 8], rdi
     xor eax, eax
+    ret
+1:
+    lock dec QWORD PTR [rip + atexit_count]
+    mov eax, -1
     ret
     .size atexit, . - atexit
 
+// exit(status): the atexit functions, the last registered first, then the end of the program
+// (silica_plat_exit). They run on the calling thread, without the pack's lock, so they may sleep and write. A
+// second exit while they run (another thread's) waits for the first instead of cutting its handlers short.
     .globl exit
     .type exit, @function
 exit:
+    mov eax, 1
+    xchg QWORD PTR [rip + exit_started], rax
+    test rax, rax
+    jnz 3f
+    and rsp, -16
+    mov ebx, edi
+    mov r12, QWORD PTR [rip + atexit_count]
+    cmp r12, ATEXIT_MAX
+    jbe 1f
+    mov r12d, ATEXIT_MAX
+1:
+    test r12, r12
+    jz 2f
+    dec r12
+    lea rax, [rip + atexit_fns]
+    call QWORD PTR [rax + r12 * 8]
+    jmp 1b
+2:
+    mov edi, ebx
     jmp silica_plat_exit
+3:
+    and rsp, -16
+4:
+    mov edi, 1000000
+    call usleep
+    jmp 4b
     .size exit, . - exit
 
     .globl _exit
@@ -1018,6 +1060,13 @@ silica_plat_epoch_offset_ns:
     .quad 0
 
     .bss
+    .p2align 3
+atexit_count:
+    .zero 8
+exit_started:
+    .zero 8
+atexit_fns:
+    .zero 8 * 32
     .p2align 4
 silica_plat_runs:
     .zero MAX_RUNS * 16

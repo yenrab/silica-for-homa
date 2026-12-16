@@ -74,8 +74,43 @@
 
     .section .text.silica_plat, "ax", @progbits
 
+// silica_plat_avx_enable: the AVX state, which the emitted code's VEX-encoded instructions need (float16 is
+// widened and narrowed with the F16C instructions vcvtph2ps and vcvtps2ph; without CR4.OSXSAVE and XCR0.AVX
+// they raise #UD). When CPUID.1:ECX has XSAVE (bit 26): CR4.OSXSAVE (bit 18) on, then XCR0 keeps what the
+// firmware set and gains x87 (bit 0), SSE (bit 1) and, when CPUID.1:ECX has AVX (bit 28), AVX (bit 2). The
+// threads' state is still saved with fxsave: the emitted code uses no ymm register, and VEX-128 instructions
+// clear the upper halves, so the upper halves are zero in every thread. Every core runs it (the other cores
+// also take the bootstrap core's CR4 and XCR0 from the start trampoline, rt_uefi_smp.S). Keeps rdi.
+// Facts: Intel SDM vol. 1 §13.2 and §14.3 (enabling the AVX state), vol. 3A §2.5 (CR4.OSXSAVE), §2.6 (XCR0).
+    .type silica_plat_avx_enable, @function
+silica_plat_avx_enable:
+    push rbx
+    push rdi
+    mov eax, 1
+    cpuid
+    bt ecx, 26                                        // XSAVE
+    jnc 1f
+    mov ebx, ecx                                      // keep the feature bits
+    mov rax, cr4
+    bts rax, 18                                       // OSXSAVE
+    mov cr4, rax
+    xor ecx, ecx
+    xgetbv                                            // XCR0 as the firmware left it
+    or eax, 3                                         // x87, SSE
+    bt ebx, 28                                        // AVX
+    jnc 2f
+    or eax, 4
+2:
+    xor ecx, ecx
+    xsetbv
+1:
+    pop rdi
+    pop rbx
+    ret
+    .size silica_plat_avx_enable, . - silica_plat_avx_enable
+
 // silica_plat_cpu_init(edi = core index): this core's per-core area, GDT with its TSS, segments, the IDT
-// (built by core 0), SYSCALL. Interrupts stay off.
+// (built by core 0), SYSCALL, and the AVX state (silica_plat_avx_enable). Interrupts stay off.
     .globl silica_plat_cpu_init
     .type silica_plat_cpu_init, @function
 silica_plat_cpu_init:
@@ -83,6 +118,7 @@ silica_plat_cpu_init:
     push r12
     sub rsp, 8
     mov r12d, edi
+    call silica_plat_avx_enable
     mov eax, edi
     imul rax, rax, PERCPU_BYTES
     lea rbx, [rip + silica_plat_percpu]

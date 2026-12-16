@@ -17,6 +17,7 @@
     .set COM2_DATA, 0x2F8
     .set COM2_LSR, 0x2FD
     .set LSR_THR_EMPTY, 0x20
+    .set EXIT_LOCK_WAIT_NS, 200000000
     .set DEBUG_EXIT_PORT, 0xF4
 
     .section .text.silica_plat, "ax", @progbits
@@ -135,11 +136,35 @@ silica_plat_put_hex:
 // silica_plat_exit(edi): ends the program with status edi. Writes the raw targets' exit marker
 // (\x02SILICA:EXIT:<n>\x03) to the console, then asks QEMU to exit; on a machine without the debug-exit
 // device the write is ignored and the core halts.
+//
+// It takes the pack's lock first, as Linux ends a process only between system calls: a write in progress on
+// another core (a FailureReporter's report, say) finishes before the program ends. The runtime ends through
+// the C library's exit and _exit, which reach here without the SYSCALL dispatcher's lock. A core that holds
+// the lock and never lets it go (one that faulted inside the pack) cannot keep the program from ending: after
+// EXIT_LOCK_WAIT_NS the exit goes on without it.
     .globl silica_plat_exit
     .type silica_plat_exit, @function
 silica_plat_exit:
     and rsp, -16
     mov ebx, edi
+    mov r12, QWORD PTR gs:[8]
+    inc r12                                           // the lock's owner word for this core
+    cmp QWORD PTR [rip + silica_plat_lock_owner], r12
+    je 3f
+    call silica_plat_now_ns
+    lea r13, [rax + EXIT_LOCK_WAIT_NS]
+1:
+    xor eax, eax
+    lock cmpxchg QWORD PTR [rip + silica_plat_lock_owner], r12
+    je 2f
+    pause
+    call silica_plat_now_ns
+    cmp rax, r13
+    jb 1b
+    jmp 3f
+2:
+    mov QWORD PTR [rip + silica_plat_lock_depth], 1
+3:
     lea rdi, [rip + .Lexit_marker]
     call silica_plat_puts
     mov edi, ebx
