@@ -16,6 +16,9 @@
 >   actor ends;
 > - device interrupts delivered to the owning device actor as `:irq` (device specification §9);
 > - `x86_64-pc_uefi` as a trial target of `make integrate` (`trials/targets/x86_64-pc_uefi.conf`).
+>
+> What the SOMA work found about the compiler, its runtime and its tools:
+> [SOMA findings](compiler/design_documents/soma_findings.md).
 
 ![Silica](./silica_icon_small.png)
 
