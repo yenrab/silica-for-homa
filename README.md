@@ -6,9 +6,16 @@
 > It is not the official Silica repository.
 >
 > The SOMA changes are on the branch
-> [`x86_64-pc_uefi-target-sheet`](https://github.com/yenrab/silica-for-homa/tree/x86_64-pc_uefi-target-sheet):
-> the raw x86-64 target `x86_64-pc_uefi` (a UEFI application run in QEMU/KVM), the `:device` supervisor child
-> flavor, and device interrupts delivered to device actors.
+> [`x86_64-pc_uefi-target-sheet`](https://github.com/yenrab/silica-for-homa/tree/x86_64-pc_uefi-target-sheet),
+> not on `main`:
+>
+> - the raw x86-64 target `x86_64-pc_uefi`: a UEFI application, run in QEMU/KVM, whose runtime is x86-64
+>   assembly with no C library (start-up, page tables, a scheduler on every core whose idle cores halt,
+>   PCIe discovery, device windows, a write-back DMA area, MSI-X interrupts);
+> - the `:device` supervisor child flavor: `:recover` on every start, device windows released when the
+>   actor ends;
+> - device interrupts delivered to the owning device actor as `:irq` (device specification §9);
+> - `x86_64-pc_uefi` as a trial target of `make integrate` (`trials/targets/x86_64-pc_uefi.conf`).
 
 ![Silica](./silica_icon_small.png)
 
