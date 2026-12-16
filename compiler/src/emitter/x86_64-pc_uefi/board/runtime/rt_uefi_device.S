@@ -6,9 +6,13 @@
 //   - every function on the buses it covers: vendor/device, class, and the memory BARs of a type 0 header,
 //     each sized (the standard all-ones write, with memory decode off meanwhile) and turned into a window;
 //     memory decode is then on for a function with a memory BAR; bus mastering is left to its driver;
-//   - every window mapped strong uncacheable (silica_plat_map_uncached);
-//   - the DMA area: DMA_SIZE bytes from the page allocator, mapped strong uncacheable, a window, that drivers
-//     use for the rings and buffers a device reads and writes (identity mapped: its address is the bus address);
+//   - every window of device registers mapped strong uncacheable (silica_plat_map_uncached);
+//   - the DMA area: DMA_SIZE bytes from the page allocator, a window, that drivers use for the rings and buffers a
+//     device reads and writes (identity mapped: its address is the bus address). It is ordinary write-back
+//     memory: on x86, PCI DMA is cache-coherent, the device's reads and writes snoop the processor caches, so
+//     neither a driver nor the device sees stale data (PCI Express Base 4.0 §2.2.6.5, No Snoop clear; the
+//     virtio-net device QEMU models sets no No Snoop). Uncacheable, it made every access to a frame a bus
+//     cycle: 40 µs to write and 82 µs to read a 1,500-byte frame word by word, against 19 µs and 18 µs.
 //   - the descriptor page, at DESC (a window too), that Silica code reads with peek to find its device.
 //
 // The descriptor page (every field a uint32, little-endian, for 32-bit peek):
@@ -73,13 +77,25 @@
     .section .text.silica_plat, "ax", @progbits
 
 // add_window(rdi = base, rsi = size, edx = 1 shared / 0 owned): one row of the window table (32 bytes: base,
-// size, owner ACB or 0, shared), mapped uncacheable. Full table: ignored.
+// size, owner ACB or 0, shared), mapped uncacheable. Full table: ignored. add_window_wb: the same row, the
+// memory left write-back (the DMA area).
     .set W_BASE, 0
     .set W_SIZE, 8
     .set W_OWNER, 16
     .set W_SHARED, 24
     .type add_window, @function
 add_window:
+    call add_window_wb
+    test eax, eax
+    jz 1f
+    jmp silica_plat_map_uncached
+1:
+    ret
+    .size add_window, . - add_window
+
+// add_window_wb -> eax: 1 when the row was added, 0 when the table is full. Keeps rdi and rsi.
+    .type add_window_wb, @function
+add_window_wb:
     mov rax, QWORD PTR [rip + window_count]
     cmp rax, MAX_WINDOWS
     jae 1f
@@ -90,10 +106,12 @@ add_window:
     mov QWORD PTR [rcx + rax + W_OWNER], 0
     mov QWORD PTR [rcx + rax + W_SHARED], rdx
     inc QWORD PTR [rip + window_count]
-    jmp silica_plat_map_uncached
-1:
+    mov eax, 1
     ret
-    .size add_window, . - add_window
+1:
+    xor eax, eax
+    ret
+    .size add_window_wb, . - add_window_wb
 
 // silica_plat_devices_init: see above.
     .globl silica_plat_devices_init
@@ -149,7 +167,7 @@ silica_plat_devices_init:
     pop rdi
     mov esi, DMA_SIZE
     xor edx, edx
-    call add_window
+    call add_window_wb                                // write-back: PCI DMA is cache-coherent on x86
 1:
     // the ECAM
     mov edi, 0x4746434D                              // "MCFG"
