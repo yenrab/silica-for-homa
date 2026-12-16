@@ -10126,7 +10126,50 @@ The same policy applies when the supervisor itself ends: it shuts down every liv
 
 **Device children.** A child with flavor `:device` is a device worker, as `spawn_device` starts one (silica_device_actor_specification.md): its behavior may use `register_rwr` and the device prims. Its id begins with `:device_` (**E2233**) and is registered in the device registry, where `cast_device_registered` reaches it. Its behavior is cast-type, returning `(:no_reply, State)` (**E2095**), and its message type includes the atom `:recover` (**E2094**). Every start of the child, the first and every restart, delivers `:recover` as its first message, before its id resolves for clients: the behavior resets its hardware there, since a restart does not reset the device and a crash may leave it in any state (silica_device_actor_specification.md §8). When a device worker ends, the runtime releases the device windows it mapped, so its replacement maps them again (§5.1 there). An `init` whose children include a `:device` child spells `flavor: :plain | :dangerous | :device` in its return type. `:device` children are the intended way to write a driver in Silica, as an alternative to a `:dangerous` (FFI) child; this is guidance, not a rule the compiler checks.
 
-**Implementation status (2026-12-15).** `:device` children are implemented in the `linux_x86_64` and `x86_64-pc_uefi` emitters (the `:recover` message and the device registry) and in the shared checks; window release is in the `x86_64-pc_uefi` pack. The other emitters treat a `:device` row as `:plain` (no `:recover`, the ordinary registry) until they are ported.
+A `:device` child added at run time (`call_supervisor` with `op: :add_child`); the same record is an element of an `init` child list:
+
+```silica
+added: {
+    tag: :child_started | :ok | :children | :count | :child_info | :error,
+    child: actor_ref,
+    status: atom,
+    children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)],
+    count: int64,
+    child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient },
+    error: atom
+} <- call_supervisor(sup, {
+    op: :add_child,
+    child: {
+        id: :device_virtio_net,                 // :device_ prefix (E2233): its name in the device registry
+        agent_type: :worker,
+        initial_state: device_virtio_net@idle(),
+        behavior: device_virtio_net@worker,     // cast-only (E2095); its messages include :recover (E2094)
+        restart: :permanent,
+        shutdown: 0,
+        flavor: :device, state_policy: state_policy(:keep_state_area)
+    }
+} impl SupervisorMessage {});
+```
+
+with a behavior whose first message, on every start, is `:recover`:
+
+```silica
+fn worker(msg: :recover | :irq | (:send, string), st: S) -> (:no_reply, S) {
+    sequence proc[register_rwr, concurrency]
+        next: S <- case msg of {
+            :recover -> bring_up();                 // reset the device and set it up from nothing
+            :irq -> service(st);                    // an interrupt of a device this actor owns (device spec §9)
+            (:send, frame: string) -> transmit(st, frame)
+        }
+    produces
+        pure (:no_reply, next)
+    end
+}
+```
+
+(`S` stands for the worker's state type, written out in full in a program: Silica has no type aliases. The example is SOMA's virtio-net driver, `device_virtio_net`.)
+
+**Implementation status (2026-12-15).** `:device` children are implemented in the `linux_x86_64` and `x86_64-pc_uefi` emitters (the `:recover` message and the device registry) and in the shared checks; window release is in the `x86_64-pc_uefi` pack. The other emitters treat a `:device` row as `:plain` (no `:recover`, the ordinary registry) until they are ported. Where it is built: the type checker's `device_child_spec_check` (`type_checker_supervisor.silica`) applies E2233, E2095 and E2094 to a child spec in an `init` list or in a `call_supervisor` `:add_child` message (`check_call_supervisor_builtin`); the runtime's `silica_rt_supervisor_spawn_child_row_by_flavor` (`prims_actors_child_table_asm.silica`), run for every start and restart of a child, enqueues `:recover` and registers the child in the device registry for a `:device` row; and `silica_rt_actor_final_release` calls the pack's `silica_plat_actor_ended` (`x86_64-pc_uefi/board/runtime/rt_uefi_device.S`), which releases the ending actor's device windows.
 
 ##### 15.4.13.3 Internal child table: heap layout, declarative and dynamic children
 
